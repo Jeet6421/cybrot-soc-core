@@ -1238,5 +1238,69 @@ $$;
 
 REVOKE ALL ON FUNCTION executive_refused_count(text, timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION executive_refused_count(text, timestamptz) TO soc_app;
+-- PR 18: CERT-In 6-hour incident reporting. A reportable alert must be reported within 6 hours of detection.
+-- The new columns sit on alerts, so the existing FORCEd row-level security policies already scope them to one hospital.
+-- Alerts raised before PR 18 keep detected_at NULL and are not tracked (the owner cannot backfill them: RLS is forced).
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS cert_in_reportable BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS detected_at TIMESTAMPTZ;
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS cert_in_report_due_at TIMESTAMPTZ;
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS cert_in_reported_at TIMESTAMPTZ;
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS cert_in_reference_id TEXT;
+DO $cert_in$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'alerts_cert_in_reference_check') THEN
+    ALTER TABLE alerts ADD CONSTRAINT alerts_cert_in_reference_check
+      CHECK (cert_in_reference_id IS NULL OR cert_in_reference_id ~ '^[A-Za-z0-9][A-Za-z0-9._/-]{2,63}$');
+  END IF;
+  -- A report is a timestamp and a reference together, and only a reportable alert can have one.
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'alerts_cert_in_report_pair_check') THEN
+    ALTER TABLE alerts ADD CONSTRAINT alerts_cert_in_report_pair_check
+      CHECK ((cert_in_reported_at IS NULL) = (cert_in_reference_id IS NULL)
+             AND (cert_in_reported_at IS NULL OR cert_in_reportable));
+  END IF;
+END $cert_in$;
+CREATE INDEX IF NOT EXISTS alerts_cert_in_open_idx ON alerts(tenant, cert_in_report_due_at)
+  WHERE cert_in_reportable AND cert_in_reported_at IS NULL;
+
+-- The deadline is always detected_at + 6 hours, whatever a client sends. It is a trigger and not a generated
+-- column because timestamptz + interval is not immutable. The same trigger is the database's own RBAC and
+-- immutability rule for these columns (the alerts_triage policy lets l1 update alert rows):
+--   * detected_at never changes once set;
+--   * only hospital_admin and l2 may change cert_in_reportable or record a report;
+--   * a recorded report is final: it cannot be replaced, cleared or made non-reportable.
+-- The owner role (no app role bound) may not record a report either; it goes through the API so it is audited.
+CREATE OR REPLACE FUNCTION alerts_cert_in_guard() RETURNS trigger
+LANGUAGE plpgsql AS $guard$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    NEW.detected_at := COALESCE(NEW.detected_at, now());
+    IF NEW.cert_in_reported_at IS NOT NULL OR NEW.cert_in_reference_id IS NOT NULL THEN
+      RAISE EXCEPTION 'a new alert cannot already be reported to CERT-In' USING ERRCODE = '55000';
+    END IF;
+  ELSE
+    IF NEW.detected_at IS DISTINCT FROM OLD.detected_at THEN
+      RAISE EXCEPTION 'alerts.detected_at is fixed once set' USING ERRCODE = '55000';
+    END IF;
+    IF OLD.cert_in_reported_at IS NOT NULL AND
+       (NEW.cert_in_reported_at IS DISTINCT FROM OLD.cert_in_reported_at
+        OR NEW.cert_in_reference_id IS DISTINCT FROM OLD.cert_in_reference_id
+        OR NEW.cert_in_reportable IS DISTINCT FROM OLD.cert_in_reportable) THEN
+      RAISE EXCEPTION 'a CERT-In report cannot be changed once recorded' USING ERRCODE = '55000';
+    END IF;
+    IF (NEW.cert_in_reportable IS DISTINCT FROM OLD.cert_in_reportable
+        OR NEW.cert_in_reported_at IS DISTINCT FROM OLD.cert_in_reported_at
+        OR NEW.cert_in_reference_id IS DISTINCT FROM OLD.cert_in_reference_id)
+       AND app_role() IS DISTINCT FROM 'hospital_admin' AND app_role() IS DISTINCT FROM 'l2' THEN
+      RAISE EXCEPTION 'only hospital_admin and l2 may change CERT-In reporting fields' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+  NEW.cert_in_report_due_at := NEW.detected_at + interval '6 hours';
+  RETURN NEW;
+END $guard$;
+DROP TRIGGER IF EXISTS alerts_cert_in_guard ON alerts;
+CREATE TRIGGER alerts_cert_in_guard
+  BEFORE INSERT OR UPDATE ON alerts
+  FOR EACH ROW EXECUTE FUNCTION alerts_cert_in_guard();
+
 -- Create the partitions this database needs now (idempotent; the worker repeats it hourly).
 SELECT ensure_time_partitions();

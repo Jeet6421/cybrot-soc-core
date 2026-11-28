@@ -60,3 +60,43 @@ Once logins are disabled, nobody at the hospital can read the data. Take any han
 **Step 4: purge (vendor).** `POST /api/tenants/<id>/offboarding/purge`, only after the retention period and the hospital's written instruction. Purge removes events, alerts, handoffs, assets, log sources, keys and sessions, and anonymises users. The audit trail is kept: `tenant.offboarding.start`, `tenant.export`, `tenant.archive` and `tenant.purge` remain as the record of what happened. The tenant becomes `purged` and cannot be reused.
 
 Check after each step: `GET /api/tenants` (vendor) shows the `lifecycle_state`. A hospital that is not `purged` must still meet the retention rules in its contract.
+
+## 5. Report a reportable incident to CERT-In within 6 hours (PR 18)
+
+CERT-In expects a reportable cyber incident to be reported within 6 hours of noticing it. The clock starts when the SOC raises the alert (`detected_at`), and the deadline is always `detected_at + 6 hours`. The database computes it, so nobody can move it.
+
+**Which alerts start the clock.** An alert is flagged `cert_in_reportable` when it is raised, if it is `high` or `critical` and its threat category is `ransomware`, `phishing`, `patient_record_snooping`, `medical_device_unexpected_egress` or `tampering`. Failed-login bursts and unknown-network-asset alerts are not flagged: they are noisy, and a wrong flag starts a clock on something nobody has to report. **This list is a pilot default, not legal advice. The hospital's compliance owner must confirm it before go-live** (`hospital.CERT_IN_REPORTABLE_CATEGORIES`). Alerts raised before PR 18 are not tracked.
+
+**Watch the clock.** `GET /api/cert-in/sla` (any hospital role) lists the reportable alerts that still have no report: `overdue` (the deadline has passed, `minutes_remaining` is negative) and `due_soon` (the deadline is within `CERT_IN_DUE_SOON_MINUTES`, default 120; override with `?due_soon_minutes=`). `counts` also shows how many reports went in on time and late. Check it at every shift start, and work the list from the top: it is ordered by deadline.
+
+**Report it.**
+1. A `hospital_admin` or `l2` submits the report to CERT-In through its official channel, and notes the reference CERT-In returns.
+2. In the same shift, they record it: `POST /api/alerts/<id>/cert-in-report` with `{"reference_id": "<CERT-In reference>"}`. If the report went out earlier than you are recording it, add `"submitted_at": "2026-11-28T10:15:00+05:30"` (ISO 8601 with a UTC offset; not in the future, not before the alert was detected). Otherwise the time is now.
+3. The response says `within_sla`. A late report is still recorded, and shows under `reported_late`.
+
+`l1` and `viewer` cannot record a report, and the database refuses it even if the application did not.
+
+**Things to know.**
+- Every report writes an `alert.cert_in.reported` audit event in the same transaction as the update. If the audit row cannot be written, the report is not recorded and you will get an error: try again.
+- **A recorded report is final.** It cannot be replaced, cleared or edited through the application, or by an ordinary `UPDATE` even from the database owner (a trigger refuses it). This keeps it usable as evidence. Check the reference before you submit. If it was wrong, add a correction to the alert's closing note and tell the vendor admin; do not look for a way to edit it.
+- The reference is 3 to 64 letters, digits, `.`, `_`, `/` or `-`. Anything else is refused, never shortened.
+- Reporting to CERT-In does not close the alert. Triage and the verdict carry on as usual.
+
+## 6. Backup drill: 3-2-1 and a ransomware-resistant copy (PR 18)
+
+Run this at least quarterly, and after any change to where backups are stored. The reasoning and the manifest format are in [STORAGE.md](STORAGE.md#3-2-1-and-ransomware-resistant-worm-backups).
+
+1. Update the backup manifest (copy `docs/drills/backup-manifest.example.json`): every copy of the data, with its medium and location, and for the immutable copy its lock end date and everyone and everything that can reach it.
+2. Check the layout. This needs no database, so run it from any host:
+
+       python scripts/recovery_drill.py backups manifest.json
+
+   It must show `0 failed`: at least 3 copies, at least 2 media, and at least 1 WORM (lock still running) or offline copy that `soc_app` cannot reach.
+3. From the soc-core container (the runtime user), also prove the immutable copy cannot be written from the app host: `python scripts/recovery_drill.py backups manifest.json --probe-writes` (set a local `path` on a copy that is mounted there).
+4. Restore the latest base backup to a scratch instance and run the restore drill with the manifest. It checks the restored database too:
+
+       MIGRATE_DATABASE_URL=... DATABASE_URL=... python scripts/recovery_drill.py verify snapshot.json \
+           --backup-manifest manifest.json
+
+   It must show `0 failed`, including `force rls ...` on every tenant table and the `audit immutability` checks.
+5. File the output with the drill record. A failing line is a finding: fix it and run the drill again; do not point the app at a restored database that failed.

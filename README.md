@@ -75,6 +75,7 @@ Wazuh and other senders: point them at `https://<host>/api/ingest/wazuh` (or `/a
 | `MAX_NTP_SKEW_SECONDS` | `5` | Clock check (CERT-In): a source whose events drift further than this from the server clock in the last 24 hours shows `ntp_in_sync: false` in `GET /api/data-flow` |
 | `MEDICAL_NET_CIDRS` | (unset) | Comma-separated medical device networks monitored passively by Suricata, e.g. `10.20.0.0/16`. A device sending to a public address is an `medical_device_unexpected_egress` alert |
 | `SOC_LOGIN_RATE_LIMIT` | `20` | Sign-in attempts per (source address, tenant, username) per 15 minutes. Over the limit: `429` with `Retry-After` |
+| `CERT_IN_DUE_SOON_MINUTES` | `120` | How close to its 6-hour CERT-In deadline an unreported alert is listed as `due_soon` in `GET /api/cert-in/sla` (1 to 360; a request can override it with `?due_soon_minutes=`) |
 | `STORAGE_MAINTENANCE_SECONDS` | `3600` | How often the worker creates upcoming partitions and drops expired ones |
 | `WORKER_POLL_SECONDS` | `5` | Seconds the response worker waits when the queue is empty (`worker.py`) |
 | `WORKER_LEASE_SECONDS` | `120` | How long a worker holds a job. If it crashes, the job is retried after this lease expires |
@@ -122,6 +123,20 @@ These use only the Python standard library. Run them against an instance with no
 | Review: false positives within target | Every rule and log source group is eligible for tuning and within `FP_TARGET` even at its worst case (`fp_max`). Any eligible group above target fails the gate. Groups that are not yet eligible keep it `not_measured`. |
 
 The dashboard shows these at the top.
+
+## CERT-In 6-hour reporting (PR 18)
+
+Alerts that are CERT-In reportable carry a 6-hour reporting deadline. The full procedure is in
+[docs/RUNBOOKS.md](docs/RUNBOOKS.md#5-report-a-reportable-incident-to-cert-in-within-6-hours-pr-18).
+
+| Endpoint | Roles | What it does |
+|---|---|---|
+| `GET /api/cert-in/sla` | `hospital_admin`, `l1`, `l2`, `viewer` | Reportable alerts with no report yet: `overdue` (past the deadline) and `due_soon`, plus counts including reports made on time and late |
+| `POST /api/alerts/<id>/cert-in-report` | `hospital_admin`, `l2` | Records the CERT-In `reference_id` and when it was submitted (`submitted_at`, default now). Writes an `alert.cert_in.reported` audit event in the same transaction. `409` if the alert is not reportable or already reported |
+
+Alerts also show `cert_in_reportable`, `detected_at`, `cert_in_report_due_at` (always `detected_at + 6 hours`, set by the
+database), `cert_in_reported_at` and `cert_in_reference_id`. A recorded report cannot be changed. Which alerts are
+flagged is a pilot default that the compliance owner must confirm (`hospital.CERT_IN_REPORTABLE_CATEGORIES`).
 
 ## Detection quality (FP_TARGET)
 
@@ -173,13 +188,13 @@ alerts are missing from the count.
 trend (test plan step 4) can be tracked.
 
 ## Layout
-- `docs/STORAGE.md`  Partitions, 180-day retention, idempotent ingest, rate limits, backup and PITR, the recovery drill, Kafka triggers
+- `docs/STORAGE.md`  Partitions, 180-day retention, idempotent ingest, rate limits, backup and PITR, the recovery drill, 3-2-1 / WORM backup verification, Kafka triggers
 - `nginx/nginx.conf` and `nginx/default.conf`  TLS edge: HTTPS, security headers, body limit (certificates go in `nginx/tls/`, git-ignored)
 - `hospital.py`  log source catalog, threat taxonomy and SLAs, Suricata normalization, clock-check settings (no Flask, no database)
 - `routes/telemetry.py`  `POST /api/ingest/suricata`
 - `routes/mfa.py`  TOTP enrolment endpoints (`/api/mfa/setup`, `/api/mfa/verify`), registered as a blueprint in `app.py`
 - `scripts/partition_migrate.py` one-time conversion of an existing database to partitioned tables (owner role)
-- `scripts/recovery_drill.py` snapshot and verify a restored database (owner, then runtime role)
+- `scripts/recovery_drill.py` snapshot and verify a restored database (owner, then runtime role); `backups` checks the 3-2-1 / WORM manifest (PR 18)
 - `docs/RUNBOOKS.md`  Operating procedures: 100-bed onboarding, intra-tenant handoffs, vendor break-glass, hospital offboarding
 - `playbooks.py` server-side playbook allowlist (digest-pinned), target validation, tenant id rules
 - `ansible_runner.py` Ansible executor: per-job workspace, one host, shredded in `finally`
