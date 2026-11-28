@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "copies": [
+    {
+      "name": "primary",
+      "role": "primary",
+      "medium": "ssd",
+      "location": "db-vm:/var/lib/postgresql/data",
+      "accessible_by": ["postgres", "soc_app", "soc"]
+    },
+    {
+      "name": "nightly-base-backup",
+      "role": "backup",
+      "medium": "nas",
+      "location": "nas01:/backups/soc-base",
+      "accessible_by": ["backup-agent"]
+    },
+    {
+      "name": "object-lock-vault",
+      "role": "backup",
+      "medium": "object_store",
+      "location": "s3://example-soc-vault/base-backups",
+      "immutability": "worm",
+      "retention_until": "2027-06-30T00:00:00Z",
+      "accessible_by": ["vault-writer-role"]
+    }
+  ]
+}

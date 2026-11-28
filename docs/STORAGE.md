@@ -125,10 +125,68 @@ The verifier checks, and exits 1 on any failure:
 - the audit append-only triggers exist
 - isolation as the runtime role: each hospital sees exactly its own rows in `events`, `alerts`, `assets` and
   `log_sources`, and never another hospital's
+- (PR 18) the hardening checks below, which do not depend on the snapshot, and `DATABASE_URL` really being `soc_app`
 
 Record the RPO (time between the restore target and the last committed write you could recover) and the RTO (time
 from the decision to restore until the verifier passes). **These targets are not yet measured.** Measure them on the
 restore volume during the first drill and write the numbers here.
+
+## 3-2-1 and ransomware-resistant (WORM) backups
+
+PR 18 makes the drill prove two more things: that the backups themselves survive an attacker who has the app's
+credentials, and that a restored database is as locked down as the one it replaces.
+
+### Why the immutable copy must be out of `soc_app`'s reach
+
+Ransomware that lands on the app host holds the app's credentials, and it deletes or encrypts every backup those
+credentials can reach. A backup that `soc_app` (or the worker, or the host's own cloud role) can write to is not a
+backup against that attacker. One copy has to be out of reach by construction: **WORM** (write once, read many, for
+example object storage in compliance-mode object lock, with the lock still running) or **offline** (a disconnected
+disk or tape). Its writer is a separate credential that is not stored on the app host.
+
+### The manifest
+
+The drill cannot see your storage, so you describe it. `docs/drills/backup-manifest.example.json` is the template.
+
+| Field | Meaning |
+|---|---|
+| `name`, `medium`, `location` | Required. `medium` is the kind of storage (`ssd`, `nas`, `object_store`, `tape`, ...). `location` identifies the copy: two entries at one location count once. |
+| `immutability` | `worm` or `offline` for the immutable copy. Leave it out for ordinary copies. |
+| `retention_until` | Required for `worm`: when the lock ends, ISO 8601 with a UTC offset (`Z` is fine). A lock that has ended does not count. |
+| `accessible_by` | Required for the immutable copy: every principal that can read or write it. The runtime role (`soc_app`, plus any `--runtime-principal` you name, such as the worker's cloud role) must not be in it, and neither may `*`, `public`, `everyone` or `authenticated`. A missing list counts as reachable. |
+| `path` | Optional. A local mount of the copy, for `--probe-writes`. |
+
+### What the drill checks
+
+`python scripts/recovery_drill.py backups manifest.json` (no database needed), or `verify ... --backup-manifest`:
+
+- at least **3** copies, at distinct locations
+- at least **2** distinct media
+- at least **1** immutable copy (WORM with its lock running, or offline) that the runtime credentials cannot reach
+- no declared immutable copy that they can reach (one good copy does not excuse an exposed one)
+
+`--probe-writes` goes one step further for a copy with a local `path`: the current OS user must not be able to write to
+it. Run it from the soc-core container so that "the current user" is the runtime user. The manifest is a statement
+you maintain, and the drill checks it is consistent. Only the probe (and your cloud's own access report) tests the
+real permissions, so review `accessible_by` against the storage provider's policy each quarter.
+
+An offsite copy is also good practice for 3-2-1. The drill does not require one, because the requirement here is an
+immutable copy; place the immutable copy offsite where you can.
+
+### After the restore: hardening checks
+
+`verify` always runs these on the restored database. They compare against fixed expectations, not the snapshot, because
+a snapshot taken from an already weakened database would bless the weakness.
+
+| Check | Why |
+|---|---|
+| `force rls <table>` for every hospital-data table (15 of them) | Without `FORCE ROW LEVEL SECURITY` the table owner and the SECURITY DEFINER functions skip the isolation policies. Before PR 18 the drill did not look at `users`, `tenants`, `sessions`, `handoffs` and others at all. |
+| `force rls on every table that has policies` | A table added later with row security on but not forced is caught too. |
+| `audit immutability trigger ...` (update/delete and truncate), and on every monthly partition | The audit trail is only evidence if it cannot be rewritten. A trigger that is missing, disabled, or points at another function fails. |
+| `audit rows refuse UPDATE` / `DELETE` | A real probe: it tries both on one audit row and expects `55000`, inside a transaction that is always rolled back. On an empty audit table it passes with a note, and the trigger checks above still stand. |
+| `runtime role soc_app cannot change audit_events` | No `UPDATE`, `DELETE` or `TRUNCATE` on the table or any partition. |
+| `runtime role soc_app cannot skip row security` | Not a superuser, no `BYPASSRLS`. |
+| `runtime role soc_app has no server file or program access` | Not a member of `pg_read_server_files`, `pg_write_server_files` or `pg_execute_server_program`, so SQL cannot reach the backup volume. |
 
 ## When to introduce Kafka
 
