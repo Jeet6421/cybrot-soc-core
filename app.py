@@ -61,6 +61,8 @@ ROUTE_ROLES = {
     ("GET", "/api/alerts/<int:i>"): set(HOSPITAL_READ) | {"vendor_admin"},
     ("POST", "/api/alerts/<int:i>/ack"): {"hospital_admin", "l1", "l2"},
     ("POST", "/api/alerts/<int:i>/verdict"): {"hospital_admin", "l2"},
+    ("POST", "/api/alerts/<int:i>/cert-in-report"): {"hospital_admin", "l2"},
+    ("GET", "/api/cert-in/sla"): set(HOSPITAL_READ),
     ("GET", "/api/analysts"): set(HOSPITAL_READ),
     ("GET", "/api/assets"): set(HOSPITAL_READ),
     ("POST", "/api/assets"): {"hospital_admin"},
@@ -88,7 +90,12 @@ ROUTE_ROLES = {
 }
 SAFE_ALERT_FIELDS = ("id", "created", "event_ts", "tenant", "rule", "rule_version", "severity",
                      "summary", "owner", "step", "status", "ack_at", "verdict", "source",
-                     "last_handoff", "threat_category", "sla_target_minutes", "sla_breached")
+                     "last_handoff", "threat_category", "sla_target_minutes", "sla_breached",
+                     "cert_in_reportable", "detected_at", "cert_in_report_due_at", "cert_in_reported_at",
+                     "cert_in_reference_id")
+_CERT_IN_TIME_FIELDS = ("detected_at", "cert_in_report_due_at", "cert_in_reported_at")
+_CERT_IN_COLUMNS = ("cert_in_reportable, detected_at, cert_in_report_due_at, cert_in_reported_at, "
+                    "cert_in_reference_id")
 app = Flask(__name__, static_folder="static")
 # PR 15: nginx is the only route to the app, so trust exactly one proxy hop. request.remote_addr then holds the real
 # client address, which PR 14's per-source login limit needs. Nothing else can reach the app directly.
@@ -409,6 +416,14 @@ def redact_audit_metadata(metadata):
     token_version_advanced = metadata.get("token_version_advanced")
     if isinstance(token_version_advanced, bool):
         safe["token_version_advanced"] = token_version_advanced
+    # PR 18: CERT-In reporting facts. The reference is the regulator's own ticket id, never free text.
+    if hospital.valid_cert_in_reference(metadata.get("cert_in_reference_id")):
+        safe["cert_in_reference_id"] = metadata["cert_in_reference_id"]
+    if isinstance(metadata.get("cert_in_reported_at"), str) and re.fullmatch(
+            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?\+00:00", metadata["cert_in_reported_at"]):
+        safe["cert_in_reported_at"] = metadata["cert_in_reported_at"]
+    if isinstance(metadata.get("cert_in_within_sla"), bool):
+        safe["cert_in_within_sla"] = metadata["cert_in_within_sla"]
     return safe
 
 
@@ -469,10 +484,11 @@ def raise_alert(c, tenant, rule, sev, summary, key, event_ts, attack_id=None, so
     owner = ANALYSTS[n % len(ANALYSTS)]
     step = step or detect.PLAYBOOK.get(rule, "Review the alert details and decide: escalate, fix, or close as benign.")
     category = threat_category or hospital.categorize(rule, summary, detail)
-    cur = c.execute("INSERT INTO alerts(created,event_ts,tenant,rule,rule_version,severity,summary,dkey,owner,step,attack_id,source,detail,log_source_id,threat_category) "
-                    "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+    # PR 18: a reportable alert starts the CERT-In 6-hour clock. The database sets detected_at and the deadline.
+    cur = c.execute("INSERT INTO alerts(created,event_ts,tenant,rule,rule_version,severity,summary,dkey,owner,step,attack_id,source,detail,log_source_id,threat_category,cert_in_reportable) "
+                    "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                     (now(), event_ts, tenant, rule, detect.rule_version(rule), sev, summary, key, owner, step, attack_id, source, detail,
-                     log_source_id, category))
+                     log_source_id, category, hospital.cert_in_reportable(category, sev)))
     return cur.fetchone()["id"]
 
 
@@ -498,6 +514,9 @@ def _safe_alert(row):
             result[key] = _redact_text(result[key])
     # Alerts raised before PR 16 have no stored category: derive it from the rule, as raise_alert would have.
     result["threat_category"] = row.get("threat_category") or hospital.categorize(row.get("rule") or "", row.get("summary") or "")
+    for key in _CERT_IN_TIME_FIELDS:  # ISO 8601 UTC, not Flask's default HTTP-date
+        if result.get(key) is not None:
+            result[key] = result[key].astimezone(timezone.utc).isoformat()
     result["sla_target_minutes"], result["sla_breached"] = hospital.sla_status(
         row.get("severity"), row.get("created"), row.get("status"), row.get("verdict_at"),
         datetime.now(timezone.utc))
@@ -1640,7 +1659,7 @@ def alerts():
     tenant = hospital_scope(*HOSPITAL_READ, "vendor_admin")
     # Keep alert responses to a telemetry allowlist; free-form detail and resolution can carry secrets or PHI.
     q = ("SELECT id, created, event_ts, tenant, rule, rule_version, severity, summary, owner, step, status, ack_at, "
-         "verdict, verdict_at, threat_category, source, (SELECT from_owner || ' -> ' || to_owner "
+         "verdict, verdict_at, threat_category, source, " + _CERT_IN_COLUMNS + ", (SELECT from_owner || ' -> ' || to_owner "
          "FROM handoffs h WHERE h.alert_id = alerts.id ORDER BY h.id DESC LIMIT 1) AS last_handoff "
          "FROM alerts WHERE tenant=%s")
     args = [tenant]
@@ -1658,7 +1677,7 @@ def alert_detail(i):
     tenant = hospital_scope(*HOSPITAL_READ, "vendor_admin")
     row = db().execute(
         "SELECT id, created, event_ts, tenant, rule, rule_version, severity, summary, owner, step, status, ack_at, "
-        "verdict, verdict_at, threat_category, source, (SELECT from_owner || ' -> ' || to_owner "
+        "verdict, verdict_at, threat_category, source, " + _CERT_IN_COLUMNS + ", (SELECT from_owner || ' -> ' || to_owner "
         "FROM handoffs h WHERE h.alert_id = alerts.id ORDER BY h.id DESC LIMIT 1) AS last_handoff "
         "FROM alerts WHERE id=%s AND tenant=%s", (i, tenant)).fetchone()
     if not row:
@@ -1708,6 +1727,121 @@ def verdict(i):
     audit("alert.verdict", f"alert {i}: {v}")
     commit()
     return jsonify(ok=True)
+
+
+def _cert_in_time(value):
+    return value.astimezone(timezone.utc).isoformat() if value is not None else None
+
+
+def _submitted_at(body, detected_at, now_utc):
+    """When the report really reached CERT-In: optional `submitted_at` (ISO 8601 with a UTC offset), else now.
+    It cannot be in the future (5 minutes of clock slack) or before the alert was detected."""
+    raw = body.get("submitted_at")
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise Refuse(400, "submitted_at must be an ISO 8601 timestamp with a UTC offset")
+    try:
+        value = datetime.fromisoformat(raw.strip())
+    except ValueError:
+        raise Refuse(400, "submitted_at must be an ISO 8601 timestamp with a UTC offset")
+    if value.tzinfo is None:
+        raise Refuse(400, "submitted_at needs a UTC offset, for example 2026-11-28T10:15:00+05:30")
+    if value > now_utc + timedelta(minutes=5):
+        raise Refuse(400, "submitted_at cannot be in the future")
+    if detected_at is not None and value < detected_at:
+        raise Refuse(400, "submitted_at cannot be before the alert was detected")
+    return value
+
+
+@app.post("/api/alerts/<int:i>/cert-in-report")
+def cert_in_report(i):
+    """Record that a reportable alert was reported to CERT-In: the reference id CERT-In gave and when it was sent.
+    The alert update and its audit event (alert.cert_in.reported) commit together or not at all."""
+    tenant = hospital_scope("hospital_admin", "l2")
+    actor = _session_audit_actor()
+    body = _body(required=True)
+    reference = _text(body, "reference_id")  # no length cut here: a too-long reference is refused, not truncated
+    if not hospital.valid_cert_in_reference(reference):
+        raise Refuse(400, "reference_id is the CERT-In reference: 3 to 64 letters, digits, . _ / or -")
+    c = db()
+    # Lock the row so two people recording a report at once cannot both pass the checks below.
+    row = c.execute("SELECT id, cert_in_reportable, detected_at, cert_in_reported_at, now() AS now_utc FROM alerts "
+                    "WHERE id=%s AND tenant=%s FOR UPDATE", (i, tenant)).fetchone()
+    if not row:
+        raise Refuse(404, "alert not found")  # also what another hospital's alert returns
+    if not row["cert_in_reportable"]:
+        raise Refuse(409, "this alert is not CERT-In reportable")
+    if row["cert_in_reported_at"] is not None:
+        raise Refuse(409, "this alert already has a CERT-In report; a recorded report cannot be changed")
+    submitted = _submitted_at(body, row["detected_at"], row["now_utc"])
+    done = c.execute(
+        "UPDATE alerts SET cert_in_reported_at=COALESCE(%s, now()), cert_in_reference_id=%s WHERE id=%s AND tenant=%s "
+        "RETURNING detected_at, cert_in_report_due_at, cert_in_reported_at, cert_in_reference_id",
+        (submitted, reference, i, tenant)).fetchone()
+    within = done["cert_in_reported_at"] <= done["cert_in_report_due_at"]
+    _record_current_audit(
+        c, action="alert.cert_in.reported", resource_type="alert", resource_id=i,
+        resource_classification="telemetry",
+        metadata={"cert_in_reference_id": reference, "cert_in_reported_at": _cert_in_time(done["cert_in_reported_at"]),
+                  "cert_in_within_sla": within})
+    audit("alert.cert_in.reported", f"alert {i}")
+    commit()  # the update and both audit rows land in one transaction
+    return jsonify(ok=True, alert_id=i, detected_at=_cert_in_time(done["detected_at"]),
+                   cert_in_report_due_at=_cert_in_time(done["cert_in_report_due_at"]),
+                   cert_in_reported_at=_cert_in_time(done["cert_in_reported_at"]),
+                   cert_in_reference_id=done["cert_in_reference_id"], within_sla=within)
+
+
+def _due_soon_minutes():
+    """The 'due soon' window: ?due_soon_minutes=, else CERT_IN_DUE_SOON_MINUTES, else 120. Between 1 and 360."""
+    raw = request.args.get("due_soon_minutes")
+    if raw is None:
+        raw = os.environ.get("CERT_IN_DUE_SOON_MINUTES", "").strip() or str(hospital.DEFAULT_DUE_SOON_MINUTES)
+    try:
+        minutes = int(raw)
+    except ValueError:
+        raise Refuse(400, "due_soon_minutes must be a whole number of minutes")
+    if not 1 <= minutes <= hospital.CERT_IN_REPORT_HOURS * 60:
+        raise Refuse(400, "due_soon_minutes must be between 1 and %d" % (hospital.CERT_IN_REPORT_HOURS * 60))
+    return minutes
+
+
+@app.get("/api/cert-in/sla")
+def cert_in_sla():
+    """Reportable alerts that still need a CERT-In report: `overdue` (the 6-hour deadline has passed) and
+    `due_soon` (the deadline is within the window). Ordered by deadline, most urgent first. Alert text is left out."""
+    tenant = hospital_scope(*HOSPITAL_READ)
+    window = _due_soon_minutes()
+    c = db()
+    rows = c.execute(
+        "SELECT id, rule, severity, threat_category, owner, status, detected_at, cert_in_report_due_at, now() AS now_utc "
+        "FROM alerts WHERE tenant=%s AND cert_in_reportable AND cert_in_reported_at IS NULL "
+        "AND cert_in_report_due_at IS NOT NULL ORDER BY cert_in_report_due_at ASC, id ASC", (tenant,)).fetchall()
+    reported = c.execute(
+        "SELECT count(*) FILTER (WHERE cert_in_reported_at <= cert_in_report_due_at) AS on_time, "
+        "count(*) FILTER (WHERE cert_in_reported_at > cert_in_report_due_at) AS late, now() AS now_utc "
+        "FROM alerts WHERE tenant=%s AND cert_in_reportable AND cert_in_reported_at IS NOT NULL", (tenant,)).fetchone()
+    as_of = reported["now_utc"]
+    out = {"overdue": [], "due_soon": []}
+    on_track = 0
+    for r in rows:
+        state = hospital.cert_in_state(r["cert_in_report_due_at"], None, as_of, window)
+        if state == "on_track":
+            on_track += 1
+            continue
+        remaining = int((r["cert_in_report_due_at"] - as_of).total_seconds() // 60)
+        out[state].append({
+            "alert_id": r["id"], "rule": r["rule"], "severity": r["severity"], "threat_category": r["threat_category"],
+            "owner": r["owner"], "status": r["status"], "detected_at": _cert_in_time(r["detected_at"]),
+            "cert_in_report_due_at": _cert_in_time(r["cert_in_report_due_at"]),
+            # Negative once the deadline has passed: minutes past the deadline.
+            "minutes_remaining": remaining})
+    return jsonify(as_of=_cert_in_time(as_of), report_deadline_hours=hospital.CERT_IN_REPORT_HOURS,
+                   due_soon_window_minutes=window,
+                   counts={"overdue": len(out["overdue"]), "due_soon": len(out["due_soon"]), "on_track": on_track,
+                           "reported_on_time": reported["on_time"], "reported_late": reported["late"]},
+                   overdue=out["overdue"], due_soon=out["due_soon"])
 
 
 @app.get("/api/analysts")

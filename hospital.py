@@ -28,6 +28,53 @@ RULE_CATEGORY = {
 }
 KEYWORD_CATEGORY = (("ransom", "ransomware"), ("phish", "phishing"), ("tamper", "tampering"))
 
+# ---- CERT-In 6-hour incident reporting (PR 18) ---------------------------------------------------------------
+# CERT-In Directions (2022) require a reportable cyber incident to be reported within 6 hours of noticing it.
+# The clock here starts when the SOC raises the alert (alerts.detected_at).
+CERT_IN_REPORT_HOURS = 6
+DEFAULT_DUE_SOON_MINUTES = 120
+# PILOT DEFAULT, not legal advice: alerts of these threat categories at high or critical severity are flagged as
+# CERT-In reportable when they are raised. The hospital's compliance owner must confirm this list before go-live.
+# Failed-login bursts and unknown network assets are left out on purpose: they are noisy, and a wrong flag starts
+# a 6-hour clock on something nobody has to report.
+CERT_IN_REPORTABLE_CATEGORIES = ("ransomware", "phishing", "patient_record_snooping",
+                                 "medical_device_unexpected_egress", "tampering")
+CERT_IN_REPORTABLE_SEVERITIES = ("critical", "high")
+# What a CERT-In acknowledgement reference may look like: letters, digits and . _ / - (3 to 64 characters).
+_CERT_IN_REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{2,63}")
+
+
+def cert_in_reportable(category, severity):
+    """True when an alert of this threat category and severity starts the CERT-In 6-hour clock."""
+    return category in CERT_IN_REPORTABLE_CATEGORIES and severity in CERT_IN_REPORTABLE_SEVERITIES
+
+
+def valid_cert_in_reference(value):
+    return isinstance(value, str) and _CERT_IN_REFERENCE.fullmatch(value) is not None
+
+
+def cert_in_due_at(detected_at):
+    """The reporting deadline for an alert detected at `detected_at` (a datetime)."""
+    return detected_at + timedelta(hours=CERT_IN_REPORT_HOURS)
+
+
+def cert_in_state(due_at, reported_at, now, due_soon_minutes=DEFAULT_DUE_SOON_MINUTES):
+    """Where one reportable alert stands against its deadline.
+
+    reported_on_time / reported_late   a report was recorded (at or before / after the deadline)
+    overdue                            not reported and now is past the deadline (the SLA is breached)
+    due_soon                           not reported and the deadline is no more than due_soon_minutes away
+    on_track                           not reported and the deadline is further away than that
+    Being exactly at the deadline is not yet a breach."""
+    if reported_at is not None:
+        return "reported_on_time" if reported_at <= due_at else "reported_late"
+    if now > due_at:
+        return "overdue"
+    if due_at - now <= timedelta(minutes=due_soon_minutes):
+        return "due_soon"
+    return "on_track"
+
+
 # Suricata's alert priority (1 is the most severe) to this app's severity.
 SURICATA_PRIORITY = {1: "high", 2: "medium", 3: "low"}
 _OFFSET = re.compile(r"([+-]\d{2})(\d{2})$")
