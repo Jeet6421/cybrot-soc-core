@@ -223,7 +223,9 @@ async function offboardingStep(step){
     const typed=prompt(`Purging deletes ${tid}'s operational data. Audit rows and the hospital record are kept. Type ${tid} to confirm.`);
     if(typed!==tid){notice("Purge cancelled: the hospital id did not match.","");return}
   }
-  const r=await api(`/api/tenants/${enc(tid)}/offboarding/${step}`,{method:"POST",body:"{}"});
+  const urls={export:`/api/tenants/${enc(tid)}/offboarding/export`,archive:`/api/tenants/${enc(tid)}/offboarding/archive`,
+    purge:`/api/tenants/${enc(tid)}/offboarding/purge`};
+  const r=await api(urls[step],{method:"POST",body:"{}"});
   if(!r.ok){notice(`${step} refused: `+await failure(r),"bad");await refreshAll();return}
   const body=await r.json();
   if(step==="export"){

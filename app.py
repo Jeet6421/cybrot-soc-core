@@ -1621,6 +1621,9 @@ def logout():
 def me():
     ident = g.identity
     body = {"kind": ident["kind"], "username": ident.get("name"), "tenant": ident["tenant"], "role": ident["role"]}
+    if ident["kind"] == "session":
+        # The dashboard compares this with an approval's requested_by to hide the approve button from the requester.
+        body["user_id"] = ident.get("actor_id")
     if ident["kind"] == "session" and ident["role"] == "vendor_admin":
         # Only the vendor console needs this: it shows the lab buttons when the lab endpoints are switched on.
         body["lab_endpoints"] = LAB_ENDPOINTS
