@@ -78,8 +78,9 @@ def test_api_created_l1_and_l2_users_log_in_and_keep_role_permissions(world):
 
 
 def test_me_reports_the_session_identity(world):
-    r = Api(world, CITY, "l2").get("/api/me")
-    assert r.get_json() == {"kind": "session", "username": "analyst-l2", "tenant": CITY, "role": "l2"}
+    body = Api(world, CITY, "l2").get("/api/me").get_json()
+    assert isinstance(body.pop("user_id"), int)
+    assert body == {"kind": "session", "username": "analyst-l2", "tenant": CITY, "role": "l2"}
 
 
 def test_logout_ends_the_session(world):
