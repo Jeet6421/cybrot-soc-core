@@ -87,6 +87,8 @@ ROUTE_ROLES = {
     ("POST", "/api/demo"): {"vendor_admin"},
     ("POST", "/api/autolabel"): {"vendor_admin"},
     ("POST", "/api/reset"): {"vendor_admin"},
+    ("GET", "/api/audit-events"): {"hospital_admin"},
+    ("GET", "/api/response-jobs"): set(HOSPITAL_READ),
 }
 SAFE_ALERT_FIELDS = ("id", "created", "event_ts", "tenant", "rule", "rule_version", "severity",
                      "summary", "owner", "step", "status", "ack_at", "verdict", "source",
@@ -1618,7 +1620,11 @@ def logout():
 @app.get("/api/me")
 def me():
     ident = g.identity
-    return jsonify(kind=ident["kind"], username=ident.get("name"), tenant=ident["tenant"], role=ident["role"])
+    body = {"kind": ident["kind"], "username": ident.get("name"), "tenant": ident["tenant"], "role": ident["role"]}
+    if ident["kind"] == "session" and ident["role"] == "vendor_admin":
+        # Only the vendor console needs this: it shows the lab buttons when the lab endpoints are switched on.
+        body["lab_endpoints"] = LAB_ENDPOINTS
+    return jsonify(body)
 
 
 @app.get("/api/settings")
@@ -2350,14 +2356,22 @@ def home():
     return send_from_directory("static", "index.html")
 
 
+@app.get("/vendor")
+def vendor_console():
+    """The vendor control plane. Its page calls only vendor routes and, with a grant, the scoped diagnostic reads."""
+    return send_from_directory("static", "vendor.html")
+
+
 # Registered last: routes/mfa.py imports this module for the shared helpers (db, Refuse, commit, audit).
 from routes.mfa import bp as mfa_bp  # noqa: E402
 from routes.telemetry import bp as telemetry_bp  # noqa: E402
 from routes.executive import bp as executive_bp  # noqa: E402
+from routes.ops_reads import bp as ops_reads_bp  # noqa: E402
 
 app.register_blueprint(mfa_bp)
 app.register_blueprint(telemetry_bp)
 app.register_blueprint(executive_bp)
+app.register_blueprint(ops_reads_bp)
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))

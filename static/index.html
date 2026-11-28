@@ -36,9 +36,6 @@ small{color:var(--mut)}
 <button onclick="signOut()">Sign out</button>
 </div>
 <div class="row">
-<button class="p" onclick="act('/api/demo')">Load demo data (vendor, lab)</button>
-<button onclick="act('/api/autolabel')">Auto-label (vendor, lab)</button>
-<button onclick="if(confirm('Delete all events and alerts?'))act('/api/reset')">Reset (vendor, lab)</button>
 <select id="st" onchange="load()"><option value="">All status</option><option>new</option><option>ack</option><option>closed</option></select>
 </div>
 <div class="row" id="m"></div>
@@ -82,6 +79,8 @@ async function start(){
   const me=await api("/api/me");
   if(!me.ok){showLogin("");return}
   ME=await me.json();
+  // The vendor admin works in the control plane, not the hospital console (PR 19).
+  if(ME.role==="vendor_admin"){location.replace("/vendor");return}
   $("#who").textContent=`${ME.username} · ${ME.tenant} · ${ME.role}`;
   showApp();
   const an=await api("/api/analysts");ANALYSTS=an.ok?(await an.json()).analysts:[];
