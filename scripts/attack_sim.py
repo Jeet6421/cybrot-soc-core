@@ -32,7 +32,8 @@ def scenarios(now=None, tag=None):
     """
     tag = tag or secrets.token_hex(2)
     base = _base(now)
-    ip = f"203.0.113.{int(tag, 16) % 250 + 1}"  # TEST-NET-3 range, unique per run
+    v = int(tag, 16)  # the tag is 16 bits, so every tag gets its own address (the old mod-250 could repeat)
+    ip = f"198.18.{v // 256}.{v % 256}"  # benchmark range (RFC 2544), kept clear of NEGATIVE_IP
 
     def ev(t, **kw):
         return {"ts": t.strftime(FMT), "tenant": TENANT, "source": "sim", **kw}
