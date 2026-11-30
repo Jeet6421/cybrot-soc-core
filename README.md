@@ -1,4 +1,4 @@
-# Cybrot SOC Core (prototype, v1.0)
+# Cybrot SOC Core (prototype, merged through PR 20, 29 Nov 2026)
 
 Core pipeline for the hospital/clinic SOC service: **logs in -> detection rules -> alert with severity ->
 triage queue with a named owner and response step -> metrics -> exit criteria**. Test data only - never real patient data.
@@ -83,6 +83,7 @@ Wazuh and other senders: point them at `https://<host>/api/ingest/wazuh` (or `/a
 | `ANSIBLE_CREDENTIAL_DIR` | `/var/lib/soc/ansible-creds` | Read-only folder of per-hospital keys (`<tenant>/ssh_key`). See docs/ANSIBLE.md |
 | `ANSIBLE_WORKSPACE_DIR` | `/var/lib/soc/ansible-work` | Per-job workspaces; removed after each run |
 | `ANSIBLE_TIMEOUT_SECONDS` | `600` | Limit for one playbook run |
+| `EXECUTIVE_SUMMARY_MIN_TIER` | `advanced` (from the tier table) | Lowest service tier that gets `GET /api/executive-summary`: `essential`, `advanced` or `enterprise` (PR 17) |
 | `PORT` | `5000` | HTTP port when running `python app.py` |
 
 `SOC_API_TOKEN` (the shared operator token) was removed in v1.2. Nothing reads it any more.
@@ -193,6 +194,8 @@ trend (test plan step 4) can be tracked.
 - `hospital.py`  log source catalog, threat taxonomy and SLAs, Suricata normalization, clock-check settings (no Flask, no database)
 - `routes/telemetry.py`  `POST /api/ingest/suricata`
 - `routes/mfa.py`  TOTP enrolment endpoints (`/api/mfa/setup`, `/api/mfa/verify`), registered as a blueprint in `app.py`
+- `routes/ops_reads.py`  read APIs for audit events and response jobs (PR 19)
+- `routes/executive.py`  service tiers and the executive summary (PR 17)
 - `scripts/partition_migrate.py` one-time conversion of an existing database to partitioned tables (owner role)
 - `scripts/recovery_drill.py` snapshot and verify a restored database (owner, then runtime role); `backups` checks the 3-2-1 / WORM manifest (PR 18)
 - `docs/RUNBOOKS.md`  Operating procedures: 100-bed onboarding, intra-tenant handoffs, vendor break-glass, hospital offboarding
@@ -251,7 +254,7 @@ The six `HC-*` rules are a pilot implementation of the P1 items in the healthcar
 - Passwords are hashed with scrypt (N=2^14). Login returns the same error for a wrong password and an unknown user.
 - Wazuh's built-in integration cannot send headers, so `/api/ingest/*` also accepts `?token=` in the URL (an ingest key only). That URL can end up in logs, so keep the webhook on a private network or behind a reverse proxy.
 - Serve the app over HTTPS behind a reverse proxy.
-- **Not yet built:** MFA (Phase 2 of `docs/MULTITENANT.md`), login rate limiting and account lockout. Until MFA is in, use strong passwords and keep the app on a private network.
+- **MFA and login protection (PR 14) are built:** TOTP MFA, per-source login rate limits and account lockout. MFA needs `SOC_SECRET_KEY`. Set `SOC_REQUIRE_PRIVILEGED_MFA=1` so `hospital_admin`, `l2` and `vendor_admin` must enrol. Keep the app on a private network until the pilot review is complete.
 
 ## First-time setup (vendor admin and first hospital)
 Run these from the Docker host, as the owner role. None of them is an API call, and the password is typed at a prompt.
@@ -344,6 +347,14 @@ Events and Wazuh alerts sent with a key are stored under that key's hospital and
 | `GET /api/executive-summary` | `hospital_admin`, `viewer`; vendor with `metrics:read` break-glass | Monthly RED/AMBER/GREEN report in plain language (advanced tier and up; see below) |
 | `GET /api/service-tier` | hospital roles | The hospital's tier, retention days, included features and response actions |
 | `PUT /api/tenants/<id>/service` | `vendor_admin` | Set `service_tier` and/or `retention_days` (>= 180) |
+| `POST /api/mfa/setup`, `POST /api/mfa/verify` | signed-in users | TOTP enrolment (PR 14). Needs `SOC_SECRET_KEY` |
+| `POST /api/ingest/suricata` | ingest key from a `suricata_ids` source | Suricata EVE alert records (PR 16) |
+| `POST /api/credentials/<id>/rotate` | `hospital_admin` | New key for the same log source; the old key stops after `overlap_minutes` |
+| `GET /api/audit-events` | `hospital_admin` | Immutable audit events for the hospital (PR 19) |
+| `GET /api/response-jobs` | hospital roles | Queued, running and finished response jobs (PR 19) |
+| `GET /api/break-glass/grants` | `vendor_admin`, `hospital_admin` | Break-glass grants for the hospital |
+| `POST /api/break-glass/grants` | `vendor_admin` | Request a break-glass grant |
+| `POST /api/break-glass/grants/<id>/approve`, `/revoke`, `/review` | `hospital_admin` | Approve, revoke early, or complete the post-session review |
 | `POST /api/demo`, `/api/autolabel`, `/api/reset` | `vendor_admin`, lab only | Synthetic data; need `LAB_DATABASE_URL` |
 
 ## Service tiers, response playbooks and the executive report (PR 17)
@@ -373,6 +384,15 @@ assets, critical/high SLA compliance, MTTD and MTTR, refused (unauthorized or cr
 The report holds counts, percentages and times only.
 
 ## Changes
+**PR 20: role-scoped hospital dashboard**
+- `GET /api/me` returns the user id, which the dashboard uses for the maker-checker check.
+
+**PR 19: vendor control-plane dashboard and read APIs**
+- `GET /api/audit-events` (hospital admin) and `GET /api/response-jobs` (hospital roles). The vendor dashboard is served at `/vendor`.
+
+**PR 17: service tiers, playbook scenarios and executive report**
+- `essential`, `advanced` and `enterprise` tiers, the five response scenarios in the table above, and `GET /api/executive-summary`. See the section "Service tiers" below.
+
 **PR 2 (deny-by-default RBAC, account classification and telemetry boundaries)**
 - API routes are explicitly allowlisted by role; unlisted routes are denied. Vendor accounts have no hospital tenant and need a time-limited break-glass grant for hospital payload reads.
 - Unique email identities, account type, active state and token versions are tracked. Role changes and disablement invalidate existing sessions.
@@ -391,7 +411,7 @@ The report holds counts, percentages and times only.
 **Deviations from the PR 1 spec, and what is not there yet**
 - The column is still called `tenant`, and the API also accepts `tenant_id`. `credentials` is the existing `ingest_keys` table, now bound to a log source.
 - Credentials: `POST /api/credentials/<id>/rotate` takes `overlap_minutes` (0 to 1440, default 60). The old key keeps working for that window, then stops. Keys are shown once; the list shows `key_prefix` only.
-- `docs/MULTITENANT.md` uses other role names (Platform admin, Hospital admin, SOC analyst, Viewer). The roles above are the ones in the code; the design doc needs updating.
+- The design document `docs/MULTITENANT.md` is referenced in older sections but is not in this repository. Its role names (Platform admin, Hospital admin, SOC analyst, Viewer) differ from the roles above, which are the ones in the code.
 - Response approvals record an allowlisted action request and an independent `hospital_admin` or `l2` decision. They do not execute isolation, account-disabling or IP-blocking actions.
 - The database lets `l1` update alerts (acknowledge, hand off). Only the API stops `l1` from giving a verdict. Column-level rules would move this into the database.
 - Alert owners are still names from `ANALYSTS`, not user accounts.
@@ -525,9 +545,8 @@ The report holds counts, percentages and times only.
 
 ## Not built yet (next)
 - External case tool (TheHive or Jira Service Management). v0.6 has a simple case queue inside SOC Core instead.
-- MFA, login rate limits and account lockout (Phase 2 of `docs/MULTITENANT.md`)
 - Fluent Bit log shipping and Kafka buffer
 - Live Wazuh connection on the VM (agents, Kali attacker VM)
-- Ansible execution of approved responses and per-tenant inventories (PR 11 runs the queued jobs)
+- Site-approved Ansible modules for each playbook, and per-tenant inventories. The shipped playbooks fail on purpose until a site adds them.
 - MISP and Sigma rule conversion
-- Hospital-facing portal, PDF reports, plan-based feature gating
+- Hospital-facing portal and PDF reports. Tier-based feature gating exists (PR 17).
