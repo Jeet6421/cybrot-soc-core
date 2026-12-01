@@ -7,7 +7,10 @@ import os
 import re
 from datetime import datetime, timedelta, timezone
 
-LOG_SOURCE_KINDS = ("wazuh", "suricata_ids", "ehr_his_audit", "ad_iam", "firewall_syslog", "edr", "custom")
+# change_management is the only source whose approved_change is trusted (see app._stamp_events). Its connector must
+# read the hospital's change system of record, not the sender's own claim.
+LOG_SOURCE_KINDS = ("wazuh", "suricata_ids", "ehr_his_audit", "ad_iam", "firewall_syslog", "edr", "custom",
+                    "change_management")
 
 THREAT_CATEGORIES = ("ransomware", "phishing", "credential_abuse_impossible_travel", "patient_record_snooping",
                      "medical_device_unexpected_egress", "unknown_network_asset", "tampering", "other")

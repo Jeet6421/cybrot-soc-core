@@ -912,9 +912,16 @@ def _store_events(c, evs):
     return made_ids, stored, duplicates
 
 
-def _stamp_events(evs, ident, now_utc, suricata=False):
+def _source_kind(c, ident):
+    return c.execute("SELECT ingest_source_kind(%s) AS kind", (ident["log_source_id"],)).fetchone()["kind"]
+
+
+def _stamp_events(evs, ident, now_utc, suricata=False, trusted_change=False):
     """Check each event's hospital and time window, then bind it to the ingest key's hospital and log source.
-    Returns each event's clock drift in seconds, abs(now - event time), in batch order."""
+    Returns each event's clock drift in seconds, abs(now - event time), in batch order.
+
+    approved_change is trusted only from a change_management source (trusted_change=True). From any other sender
+    it is cleared, so a rule that needs an approved change sees none and alerts. Sender claims cannot silence a rule."""
     drifts = []
     for e in evs:
         if not isinstance(e, dict):
@@ -931,6 +938,8 @@ def _stamp_events(evs, ident, now_utc, suricata=False):
             raise Refuse(400, "event time is more than a day in the future")
         e["tenant"] = ident["tenant"]
         e["log_source_id"] = ident["log_source_id"]
+        if not trusted_change:
+            e["approved_change"] = None
         e["occurred_at"] = occurred
         # Detection compares timestamps as text in detect.FMT, so store the canonical UTC form, whatever the sender sent.
         e["ts"] = occurred.strftime(detect.FMT)
@@ -955,8 +964,9 @@ def ingest():
     if len(evs) > limits["max_batch"]:
         raise Refuse(413, f"send at most {limits['max_batch']} events per request")
     now_utc = datetime.now(timezone.utc)
-    drifts = _stamp_events(evs, ident, now_utc)
     c = db()
+    trusted_change = _source_kind(c, ident) == "change_management"
+    drifts = _stamp_events(evs, ident, now_utc, trusted_change=trusted_change)
     _spend_ingest_quota(c, ident["tenant"], ident["log_source_id"], len(evs), raw_bytes, limits)
     made_ids, stored, duplicates = _store_events(c, evs)
     _record_skew(c, ident["log_source_id"], drifts)

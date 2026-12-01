@@ -71,10 +71,11 @@ def scratch_db():
 class World:
     """Seeded identities. Sessions are real: each comes from POST /api/login."""
 
-    def __init__(self, client, tokens, keys, owner_url):
+    def __init__(self, client, tokens, keys, owner_url, change_keys=None):
         self.client = client
         self._tokens = tokens  # {(tenant, role): token}; vendor under ("platform", "vendor_admin")
-        self._keys = keys      # {tenant: raw ingest key}
+        self._keys = keys      # {tenant: raw ingest key} for the wazuh source "ehr-feed"
+        self._change_keys = change_keys or {}  # {tenant: raw key} for the change_management source "change-feed"
         self.owner_url = owner_url
 
     def session(self, tenant, role):
@@ -85,6 +86,9 @@ class World:
 
     def ingest(self, tenant):
         return {"Authorization": f"Bearer {self._keys[tenant]}"}
+
+    def change_ingest(self, tenant):
+        return {"Authorization": f"Bearer {self._change_keys[tenant]}"}
 
     def ingest_token(self, tenant):
         return self._keys[tenant]
@@ -102,13 +106,15 @@ def world():
         # tests keep exercising it; tests/test_service_tiers.py builds its own essential hospitals for the gate.
         owner.execute("UPDATE tenants SET service_tier = 'advanced' WHERE id IN ('city-hospital', 'ortho-clinic')")
         manage.create_user(owner, "platform", USERNAME["vendor_admin"], "vendor_admin", PASSWORD, "vendor@example.test")
-        keys = {}
+        keys, change_keys = {}, {}
         for tenant in HOSPITALS:
             for role in HOSPITAL_ROLES:
                 manage.create_user(owner, tenant, USERNAME[role], role, PASSWORD,
                                    f"{USERNAME[role]}+{tenant}@example.test")
             manage.create_log_source(owner, tenant, "ehr-feed", "wazuh")
             keys[tenant] = manage.create_ingest_key(owner, tenant, "ehr-feed", "test key")
+            manage.create_log_source(owner, tenant, "change-feed", "change_management")
+            change_keys[tenant] = manage.create_ingest_key(owner, tenant, "change-feed", "change key")
             owner.commit()
         owner.commit()
 
@@ -120,4 +126,4 @@ def world():
         r = client.post("/api/login", json={"tenant": tenant, "username": username, "password": PASSWORD})
         assert r.status_code == 200, (tenant, username, r.get_json())
         tokens[(tenant, role)] = r.get_json()["token"]
-    return World(client, tokens, keys, SESSION_OWNER_URL)
+    return World(client, tokens, keys, SESSION_OWNER_URL, change_keys)

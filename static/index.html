@@ -681,7 +681,9 @@ function mountQuality(){
 }
 
 async function refreshQuality(){
-  const [dq,vis,ex]=await Promise.all([get("/api/detection-quality"),get("/api/soc-visibility"),get("/api/executive-summary")]);
+  // The API gives the executive report to viewer and hospital_admin only. Asking as l2 would only return a 403.
+  const canExec=["viewer","hospital_admin"].includes(ME.role);
+  const [dq,vis,ex]=await Promise.all([get("/api/detection-quality"),get("/api/soc-visibility"),canExec?get("/api/executive-summary"):null]);
   if(!$("#dq"))return;
   if(dq.ok){
     $("#dq-target").textContent=dq.data.fp_target==null?"No false-positive target is set yet, so tuning is not judged.":`False-positive target ${pct(dq.data.fp_target)}. A group needs ${pct(dq.data.min_label_coverage)} of its alerts labeled and ${dq.data.min_labeled_sample} verdicts before it is judged.`;
@@ -698,7 +700,9 @@ async function refreshQuality(){
       ["Unknown or unmanaged",v.unknown_or_unmanaged_assets],["Refused requests",v.cross_tenant_or_unauthorized_attempts]];
     $("#vis").innerHTML=cards.map(c=>`<div class="card"><b>${esc(c[1])}</b><span>${esc(c[0])}</span></div>`).join("");
   }else $("#vis").innerHTML=`<div class="card"><b>No data</b><span>${esc(errOf(vis))}</span></div>`;
-  if(ex.ok){
+  if(!ex){
+    $("#exec-body").innerHTML=`<p><small>The executive report is for viewers and hospital admins.</small></p>`;
+  }else if(ex.ok){
     const d=ex.data;
     $("#exec-body").innerHTML=`<div class="card light ${esc(d.overall.status)}"><b class="state ${esc(d.overall.status)}">${esc(d.overall.status)}</b><span>${esc(d.overall.summary)}</span></div>
       <div class="cards">${d.sections.map(s=>`<div class="card light ${esc(s.status)}" style="min-width:220px;max-width:320px">

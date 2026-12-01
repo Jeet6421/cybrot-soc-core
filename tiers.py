@@ -1,9 +1,9 @@
 """Service tiers (PR 17): which features a hospital's plan includes.
 
 essential  - detection, triage, read-only enrichment (collect_triage_snapshot). The default.
-advanced   - adds automated containment (maker-checker response approvals) and the monthly executive report.
-enterprise - everything in advanced, plus medical-device containment on the hospital's own Suricata-monitored
-             network when the site chooses to enable it (see FEATURE_MIN_TIER).
+advanced   - adds automated containment (maker-checker response approvals), medical-device containment on the
+             hospital's own Suricata-monitored network, and the monthly executive report (see FEATURE_MIN_TIER).
+enterprise - everything in advanced. No feature is gated on enterprise yet.
 
 The tier is read from the hospital's own tenants row on every request, so a change takes effect at once. Only a
 vendor admin can change it; a hospital cannot upgrade itself.

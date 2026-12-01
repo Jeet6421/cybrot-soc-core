@@ -15,14 +15,17 @@ LAB_PATHS = ("/api/reset", "/api/demo", "/api/autolabel")
 
 
 class Api:
-    def __init__(self, world, tenant=CITY, role="hospital_admin"):
+    def __init__(self, world, tenant=CITY, role="hospital_admin", change_source=False):
         self.world = world
         self.client = world.client
         self.tenant = tenant
         self.role = role
+        self.change_source = change_source  # post events with the change_management source's key instead
 
     def _headers(self, path, method):
         if method == "POST" and (path == "/api/events" or path.startswith("/api/ingest/")):
+            if self.change_source:
+                return self.world.change_ingest(self.tenant)
             return self.world.ingest(self.tenant)
         if path.split("?")[0] in LAB_PATHS:
             return self.world.vendor()

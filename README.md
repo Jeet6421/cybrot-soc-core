@@ -60,7 +60,7 @@ Wazuh and other senders: point them at `https://<host>/api/ingest/wazuh` (or `/a
 | `POSTGRES_PASSWORD` | required in Docker | Password for the owner role `soc` (docker-compose only). Letters and digits only. |
 | `SOC_SESSION_HOURS` | `8` | How long a sign-in lasts |
 | `LAB_DATABASE_URL` | empty | Owner URL for the lab-only endpoints. Empty = `/api/demo`, `/api/autolabel`, `/api/reset` return 503. **Lab VM only.** |
-| `LAB_ENDPOINTS` | `1` | `0` disables `/api/demo`, `/api/autolabel`, `/api/reset` (they return 404) |
+| `LAB_ENDPOINTS` | `1` (`0` in docker-compose) | `0` disables `/api/demo`, `/api/autolabel`, `/api/reset` (they return 404) |
 | `ANALYSTS` | `analyst1,analyst2,analyst3` | Owner names for alerts, assigned round-robin per hospital, and the names handoffs can use |
 | `FP_TARGET` | not set | The false-positive ceiling the team agrees, as a fraction (e.g. `0.10`). Until set, the Review gate is `not_measured`. See [Detection quality](#detection-quality-fp_target). |
 | `MIN_LABEL_COVERAGE` | `0.80` | A rule and log source group is judged against `FP_TARGET` only when at least this share of its alerts carry a decisive verdict |
@@ -384,6 +384,13 @@ assets, critical/high SLA compliance, MTTD and MTTR, refused (unauthorized or cr
 The report holds counts, percentages and times only.
 
 ## Changes
+**Essential fixes: approvals from trusted sources only**
+- `approved_change` is honoured only from events sent with a `change_management` log source key. From any other source it is cleared, so `HC-END-004`, `HC-OPS-002` and `HC-AUD-001` alert. A sender's own claim can no longer silence them.
+- `destination_approved` (`HC-DLP-002`) is still taken from the sender. Changing that needs a design decision, because it would alert on every ordinary feed.
+- The dashboard asks for the executive report only for `viewer` and `hospital_admin`, which removes the 403 for `l2`.
+- `docker-compose.yml` sets `LAB_ENDPOINTS` to `0` by default.
+- The `tiers.py` docstring now matches `FEATURE_MIN_TIER`.
+
 **PR 20: role-scoped hospital dashboard**
 - `GET /api/me` returns the user id, which the dashboard uses for the maker-checker check.
 
@@ -440,7 +447,7 @@ The report holds counts, percentages and times only.
 - `GET /api/alerts` adds a `last_handoff` field (null when the alert was never handed off).
 
 **PR 16: Suricata sources, CERT-In clock check and threat taxonomy**
-- `log_sources.kind` must be one of `wazuh`, `suricata_ids`, `ehr_his_audit`, `ad_iam`, `firewall_syslog`, `edr`, `custom`. The API and `manage.py` both refuse other values.
+- `log_sources.kind` must be one of `wazuh`, `suricata_ids`, `ehr_his_audit`, `ad_iam`, `firewall_syslog`, `edr`, `custom`, `change_management`. The API and `manage.py` both refuse other values. Only `change_management` sources can set `approved_change` (see Essential fixes below).
 - `POST /api/ingest/suricata` takes Suricata EVE alert records (one or a list). Only a key from a `suricata_ids` source may post. Other EVE record types are counted as ignored. Alerts are `SURICATA:<sid>`, with `source: suricata`.
 - Clock check: each ingest keeps the latest drift and the largest drift in the last 24 hours per source. `GET /api/data-flow` returns `ntp_in_sync`, `max_skew_seconds` and the threshold. `ntp_in_sync` is `null` until a source has sent events. This is event age as well as clock error, so a source that batches its logs will show lag as skew.
 - Alerts carry `threat_category` (`ransomware`, `phishing`, `credential_abuse_impossible_travel`, `patient_record_snooping`, `medical_device_unexpected_egress`, `unknown_network_asset`, `tampering`, `other`). Alert responses add `sla_target_minutes` (critical 15, high 240, medium 1440, low 10080) and `sla_breached`.
