@@ -6,12 +6,14 @@ import pytest
 from support import Api, CITY
 
 c = None
+change = None  # posts through the change_management source, the only one whose approved_change is trusted
 
 
 @pytest.fixture(autouse=True)
 def _api(world):
-    global c
+    global c, change
     c = Api(world)
+    change = Api(world, change_source=True)
 
 
 def event(type_, **kwargs):
@@ -63,10 +65,18 @@ def test_hc_end_001_does_not_alert_below_file_activity_threshold():
 
 def test_hc_end_004_alerts_on_endpoint_security_tampering_but_not_approved_change():
     reset()
-    c.post("/api/events", json=event("security_agent_disabled", host="ehr-ws-01", approved_change=True))
+    change.post("/api/events", json=event("security_agent_disabled", host="ehr-ws-01", approved_change=True))
     assert alerts() == []
 
     c.post("/api/events", json=event("security_agent_disabled", host="ehr-ws-01", approved_change=False))
+
+    assert [a["rule"] for a in alerts()] == ["HC-END-004"]
+
+
+def test_approval_claim_from_a_non_change_source_is_not_trusted():
+    reset()
+    # The wazuh feed says the change was approved. Only change_management may say that, so the rule still alerts.
+    c.post("/api/events", json=event("security_agent_disabled", host="ehr-ws-02", approved_change=True))
 
     assert [a["rule"] for a in alerts()] == ["HC-END-004"]
 
@@ -85,7 +95,7 @@ def test_hc_dlp_002_requires_sensitive_classification_and_unapproved_destination
 
 def test_hc_ops_002_alerts_on_unapproved_destructive_change_and_repeated_failures():
     reset()
-    c.post("/api/events", json=event("backup_retention_changed", host="backup-01", approved_change=True))
+    change.post("/api/events", json=event("backup_retention_changed", host="backup-01", approved_change=True))
     assert alerts() == []
     c.post("/api/events", json=event("backup_repository_deleted", host="backup-01", approved_change=False))
     assert [a["rule"] for a in alerts()] == ["HC-OPS-002"]
@@ -113,7 +123,7 @@ def test_hc_med_004_requires_an_explicit_boundary_violation_with_both_zones():
 
 def test_hc_aud_001_alerts_on_unapproved_audit_log_tampering():
     reset()
-    c.post("/api/events", json=event("audit_log_cleared", host="ehr-01", approved_change=True))
+    change.post("/api/events", json=event("audit_log_cleared", host="ehr-01", approved_change=True))
     assert alerts() == []
     c.post("/api/events", json=event("log_forwarding_disabled", host="ehr-01", approved_change=False))
 
