@@ -755,6 +755,41 @@ CREATE OR REPLACE FUNCTION auth_ingest_key(p_key_hash text)
     AND ls.disabled_at IS NULL AND ls.tenant = k.tenant AND t.lifecycle_state = 'active'
 $$;
 
+-- Why a presented ingest key was refused, for the audit trail. Matches only a key that auth_ingest_key refuses for a
+-- stored reason. It returns ids and a reason, never key material. The runtime role cannot see other tenants' keys, so
+-- the lookup runs with the owner's rights.
+CREATE OR REPLACE FUNCTION ingest_key_denial(p_key_hash text)
+  RETURNS TABLE(key_id bigint, key_tenant text, key_log_source_id bigint, reason text)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+  SELECT k.id, k.tenant, k.log_source_id,
+         CASE WHEN k.revoked_at IS NOT NULL THEN 'revoked'
+              WHEN k.retire_after IS NOT NULL AND k.retire_after <= now() THEN 'retired'
+              WHEN ls.disabled_at IS NOT NULL THEN 'source_disabled'
+              ELSE 'tenant_inactive' END
+  FROM ingest_keys k
+  JOIN log_sources ls ON ls.id = k.log_source_id
+  JOIN tenants t ON t.id = k.tenant
+  WHERE k.key_hash = p_key_hash AND ls.tenant = k.tenant
+    AND (k.revoked_at IS NOT NULL OR (k.retire_after IS NOT NULL AND k.retire_after <= now())
+         OR ls.disabled_at IS NOT NULL OR t.lifecycle_state IS DISTINCT FROM 'active')
+$$;
+
+-- Has this tenant and source address already had an ingest denial in the last 10 minutes? Used to cap audit writes, so
+-- a flood of refused requests from one address writes one record per window. Returns a boolean only.
+CREATE OR REPLACE FUNCTION ingest_auth_failure_recent(p_tenant text, p_source_ip text)
+  RETURNS boolean
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+  SELECT EXISTS (SELECT 1 FROM audit_events
+    WHERE action = 'ingest.auth_failed' AND tenant_id = p_tenant
+      AND source_ip IS NOT DISTINCT FROM p_source_ip
+      AND occurred_at > now() - interval '10 minutes')
+$$;
+
+REVOKE ALL ON FUNCTION ingest_key_denial(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ingest_auth_failure_recent(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ingest_key_denial(text) TO soc_app;
+GRANT EXECUTE ON FUNCTION ingest_auth_failure_recent(text, text) TO soc_app;
+
 -- Row-level security for the new and changed tables.
 ALTER TABLE assets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE assets FORCE ROW LEVEL SECURITY;

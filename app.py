@@ -361,6 +361,7 @@ def audit(action, detail=""):
 
 
 _AUDIT_VERDICTS = set(VERDICTS)
+_AUTH_DENIAL_REASONS = {"revoked", "retired", "source_disabled", "tenant_inactive", "unknown_key"}
 _AUDIT_STATUSES = {"new", "ack", "closed", "pending", "disabled"}
 _AUDIT_DECISIONS = {"approved", "rejected"}
 _AUDIT_SCOPES = {"events:read", "alerts:read", "handoffs:read", "metrics:read"}
@@ -399,6 +400,12 @@ def redact_audit_metadata(metadata):
             safe[key] = value
     if metadata.get("monitoring_mode") in MONITORING_MODES:
         safe["monitoring_mode"] = metadata["monitoring_mode"]
+    for key in ("credential_id", "log_source_id"):  # ingest key facts: numeric ids only, never key material
+        value = metadata.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            safe[key] = value
+    if metadata.get("reason") in _AUTH_DENIAL_REASONS:
+        safe["reason"] = metadata["reason"]
     action = metadata.get("response_action")
     if action in RESPONSE_ACTIONS:
         safe["response_action"] = action
@@ -545,6 +552,29 @@ def _is_ingest_post():
     return request.method == "POST" and (request.path == "/api/events" or request.path.startswith("/api/ingest/"))
 
 
+def _record_ingest_denial(conn, key_hash):
+    """Audit a refused ingest request without key material. A revoked key or a disabled source is recorded under its
+    hospital, with the key id and source id. An unknown key has no hospital, so it goes under the platform tenant.
+    Each tenant and source address gets one record per 10 minutes, so a flood cannot fill audit_events."""
+    source_ip = request.remote_addr
+    known = conn.execute("SELECT * FROM ingest_key_denial(%s)", (key_hash,)).fetchone()
+    if known:
+        tenant = known["key_tenant"]
+        metadata = {"credential_id": known["key_id"], "log_source_id": known["key_log_source_id"],
+                    "reason": known["reason"]}
+    else:
+        tenant = auth.PLATFORM_TENANT
+        metadata = {"reason": "unknown_key"}
+    _bind(conn, tenant, "ingest", None)
+    if conn.execute("SELECT ingest_auth_failure_recent(%s, %s)", (tenant, source_ip)).fetchone()[0]:
+        return
+    record_audit_event(
+        conn, tenant_id=tenant, actor_id=None, actor_role="ingest", auth_context="ingest_key",
+        action="ingest.auth_failed", resource_type="api_request", resource_id=None,
+        resource_classification="security_event", outcome="deny", metadata=metadata, source_ip=source_ip)
+    commit()
+
+
 @app.before_request
 def authenticate():
     """Resolve the caller once per request. Sets g.identity and the transaction context, or stops the request."""
@@ -568,6 +598,8 @@ def authenticate():
     sess = conn.execute("SELECT * FROM auth_session(%s)", (h,)).fetchone()
     if (not sess or sess["user_status"] != "active" or not sess["user_is_active"]
             or sess["session_token_version"] != sess["user_token_version"]):
+        if sess is None and _is_ingest_post():  # a credential that is neither a live key nor a session
+            _record_ingest_denial(conn, h)
         raise Refuse(401, "unauthorized")
     if _is_ingest_post():
         raise Refuse(403, "event ingest needs an ingest key, not a user session")

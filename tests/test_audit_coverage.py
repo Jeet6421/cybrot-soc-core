@@ -215,3 +215,119 @@ def test_audit_insert_failure_rolls_back_credential_mutation(monkeypatch, world)
 
     assert _owner_rows(world, "SELECT revoked_at FROM ingest_keys WHERE id=%s", (key_id,))[0][0] is None
     assert not _audit(world, "credential.revoke", key_id)
+
+
+def _owner_exec(world, sql, params=()):
+    with psycopg.connect(world.owner_url) as owner:
+        owner.execute(sql, params)
+
+
+def _fresh_ip():
+    # A source address no other test uses, so the 10-minute per-address cap cannot hide this test's row.
+    return ".".join(str(b) for b in uuid.uuid4().bytes[:4])
+
+
+def _new_source(admin):
+    name = f"audit-src-{uuid.uuid4().hex[:8]}"
+    assert admin.post("/api/log-sources", json={"name": name}).status_code == 201
+    return next(s["id"] for s in admin.get("/api/log-sources").get_json() if s["name"] == name)
+
+
+def _new_key(admin, source_id, label):
+    created = admin.post("/api/credentials", json={"log_source_id": source_id, "label": label})
+    assert created.status_code == 201
+    body = created.get_json()
+    return body["id"], body["key"]
+
+
+def _post_ingest(world, headers, ip, path="/api/events"):
+    return world.client.post(path, json=failed_logins(CITY), headers=headers, environ_base={"REMOTE_ADDR": ip})
+
+
+def _denials_from(world, ip):
+    return _owner_rows(
+        world, "SELECT tenant_id, actor_id, actor_role, auth_context, action, resource_type, resource_id, outcome, "
+        "metadata, source_ip FROM audit_events WHERE action='ingest.auth_failed' AND source_ip=%s ORDER BY audit_id",
+        (ip,))
+
+
+def test_revoked_ingest_key_is_audited_under_its_hospital_without_key_material(world):
+    admin = Api(world, CITY, "hospital_admin")
+    source_id = _new_source(admin)
+    key_id, key = _new_key(admin, source_id, "audit-revoked")
+    assert admin.post(f"/api/credentials/{key_id}/revoke").status_code == 200
+
+    ip = _fresh_ip()
+    assert _post_ingest(world, {"Authorization": f"Bearer {key}"}, ip).status_code == 401
+
+    rows = _denials_from(world, ip)
+    assert len(rows) == 1
+    tenant, actor_id, actor_role, auth_context, action, _, _, outcome, metadata, source_ip = rows[0]
+    assert (tenant, actor_id, actor_role, auth_context, action, outcome, source_ip) == (
+        CITY, None, "ingest", "ingest_key", "ingest.auth_failed", "deny", ip)
+    assert metadata == {"credential_id": key_id, "log_source_id": source_id, "reason": "revoked"}
+    assert key not in str(rows)
+
+
+def test_key_of_a_disabled_log_source_is_audited_under_its_hospital(world):
+    admin = Api(world, CITY, "hospital_admin")
+    source_id = _new_source(admin)
+    key_id, key = _new_key(admin, source_id, "audit-disabled-source")
+    assert admin.post(f"/api/log-sources/{source_id}/disable").status_code == 200
+
+    ip = _fresh_ip()
+    assert _post_ingest(world, {"Authorization": f"Bearer {key}"}, ip).status_code == 401
+
+    rows = _denials_from(world, ip)
+    assert len(rows) == 1
+    assert rows[0][0] == CITY and rows[0][7] == "deny"
+    assert rows[0][8] == {"credential_id": key_id, "log_source_id": source_id, "reason": "source_disabled"}
+    assert key not in str(rows)
+
+
+def test_retired_ingest_key_past_its_overlap_window_is_audited_as_retired(world):
+    admin = Api(world, CITY, "hospital_admin")
+    source_id = _new_source(admin)
+    key_id, key = _new_key(admin, source_id, "audit-retired")
+    _owner_exec(world, "UPDATE ingest_keys SET retire_after = now() - interval '1 minute' WHERE id=%s", (key_id,))
+
+    ip = _fresh_ip()
+    assert _post_ingest(world, {"Authorization": f"Bearer {key}"}, ip).status_code == 401
+
+    rows = _denials_from(world, ip)
+    assert len(rows) == 1 and rows[0][0] == CITY
+    assert rows[0][8] == {"credential_id": key_id, "log_source_id": source_id, "reason": "retired"}
+    assert key not in str(rows)
+
+
+def test_unknown_key_is_recorded_under_platform_once_per_address_window(world):
+    bogus = uuid.uuid4().hex + uuid.uuid4().hex
+    headers = {"Authorization": f"Bearer {bogus}"}
+
+    ip = _fresh_ip()
+    # Four refused requests from one address, across both ingest paths: a flood writes one audit row.
+    for path in ("/api/events", "/api/ingest/wazuh", "/api/events", "/api/ingest/wazuh"):
+        assert _post_ingest(world, headers, ip, path=path).status_code == 401
+    rows = _denials_from(world, ip)
+    assert len(rows) == 1
+    tenant, actor_id, actor_role, auth_context, _, _, _, outcome, metadata, _ = rows[0]
+    assert (tenant, actor_id, actor_role, auth_context, outcome) == (
+        "platform", None, "ingest", "ingest_key", "deny")
+    assert metadata == {"reason": "unknown_key"}
+    assert bogus not in str(rows)
+
+    # A different address has its own window, so it gets its own record.
+    other_ip = _fresh_ip()
+    assert _post_ingest(world, headers, other_ip).status_code == 401
+    assert len(_denials_from(world, other_ip)) == 1
+
+
+def test_valid_ingest_key_and_user_session_on_ingest_path_write_no_denial(world):
+    ip = _fresh_ip()
+    assert _post_ingest(world, world.ingest(CITY), ip).status_code == 200
+    assert _denials_from(world, ip) == []
+
+    # A logged-in user posting to ingest is refused with 403 (not a credential failure), so it is not audited here.
+    session_ip = _fresh_ip()
+    assert _post_ingest(world, world.session(CITY, "hospital_admin"), session_ip).status_code == 403
+    assert _denials_from(world, session_ip) == []
