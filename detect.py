@@ -78,8 +78,8 @@ def wazuh_detail(a):
     """The key facts from a Wazuh alert (file, process, command) so the analyst can triage without leaving the queue."""
     ed = ((a.get("data") or {}).get("win") or {}).get("eventdata") or {}
     parts = [ed.get("targetFilename"), ed.get("commandLine") or ed.get("image")]
-    detail = " | ".join(p for p in parts if p)
-    return (detail or a.get("full_log") or "")[:500]
+    detail = " | ".join(str(p) for p in parts if p)
+    return (detail or str(a.get("full_log") or ""))[:500]
 
 
 def _ago(ts, minutes):

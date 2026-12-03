@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 import psycopg
 from flask import Flask, g, request, jsonify, send_from_directory
+from werkzeug.exceptions import BadRequest
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 import auth, detect, generate, hospital, tiers
@@ -954,11 +955,49 @@ def _record_skew(c, log_source_id, drifts):
         c.execute("SELECT record_ingest_skew(%s, %s, %s)", (log_source_id, drifts[-1], max(drifts)))
 
 
+def _json_body():
+    """The request body as JSON. A body that is not valid JSON is a 400, which _refused audits as ingest.reject."""
+    try:
+        body = request.get_json(force=True)
+    except (BadRequest, ValueError):
+        raise Refuse(400, "the body must be valid JSON")
+    if body is None:
+        raise Refuse(400, "the body must be valid JSON")
+    return body
+
+
+def _wazuh_level(value):
+    """rule.level as a whole number. Any other value is a 400, not a 500."""
+    if isinstance(value, bool):
+        raise Refuse(400, "rule.level must be a whole number")
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        raise Refuse(400, "rule.level must be a whole number")
+
+
+def _check_wazuh_shape(a):
+    """Refuse a Wazuh alert whose sections have the wrong type. A missing section is fine."""
+    if not isinstance(a, dict):
+        raise Refuse(400, "a Wazuh alert must be a JSON object")
+    for key in ("rule", "agent", "data"):
+        if a.get(key) is not None and not isinstance(a[key], dict):
+            raise Refuse(400, f"{key} must be an object")
+    win = (a.get("data") or {}).get("win")
+    if win is not None and not isinstance(win, dict):
+        raise Refuse(400, "data.win must be an object")
+    ed = (win or {}).get("eventdata")
+    if ed is not None and not isinstance(ed, dict):
+        raise Refuse(400, "data.win.eventdata must be an object")
+    if "timestamp" in a and not isinstance(a["timestamp"], str):
+        raise Refuse(400, "timestamp must be a string")
+
+
 @app.post("/api/events")
 def ingest():
     ident = _require_ingest()
     raw_bytes = len(request.get_data(cache=True))
-    body = request.get_json(force=True)
+    body = _json_body()
     evs = body if isinstance(body, list) else [body]
     limits = _ingest_limits()
     if len(evs) > limits["max_batch"]:
@@ -1022,12 +1061,13 @@ def list_events():
 def ingest_wazuh():
     """Accepts a Wazuh integration (webhook) alert and drops it in the same triage queue."""
     ident = _require_ingest()
+    a = _json_body()
+    _check_wazuh_shape(a)  # validate before the quota is charged, so a malformed alert costs nothing
     _spend_ingest_quota(db(), ident["tenant"], ident["log_source_id"], 1,
                         len(request.get_data(cache=True)), _ingest_limits())
-    a = request.get_json(force=True)
     rule = a.get("rule") or {}
     rid = str(rule.get("id", "0"))
-    lvl = int(rule.get("level", 3))
+    lvl = _wazuh_level(rule.get("level", 3))
     sev = "critical" if lvl >= 12 else "high" if lvl >= 10 else "medium" if lvl >= 7 else "low"
     agent = (a.get("agent") or {}).get("name", "unknown")
     detail = detect.wazuh_detail(a)
