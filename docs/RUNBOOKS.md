@@ -53,7 +53,7 @@ Offboarding moves a hospital through three states: `active`, then `offboarding`,
 
 Once logins are disabled, nobody at the hospital can read the data. Take any handover copy before you start, or use the export in step 2.
 
-**Step 2: export (vendor).** `POST /api/tenants/<id>/offboarding/export`. This returns the record counts and a SHA-256 digest of the export, and writes a `tenant.export` audit row. Hand the export to the hospital's compliance contact and keep the digest with it. Archive is refused until an export exists.
+**Step 2: export (vendor).** `POST /api/tenants/<id>/offboarding/export`. This returns only the record counts and a SHA-256 digest, not the records, and writes a `tenant.export` audit row. Give the counts and digest to the hospital's compliance contact and keep the digest. Archive is refused until an export exists. The records themselves come from the handover copy taken before you start.
 
 **Step 3: archive (vendor).** `POST /api/tenants/<id>/offboarding/archive`. The hospital's data is read-only and retained for the agreed period.
 

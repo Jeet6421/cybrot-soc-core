@@ -1,6 +1,9 @@
 import os, sys, uuid
 from urllib.parse import urlsplit, urlunsplit
 
+# The app is off for lab endpoints by default. Many tests use them for setup (reset, demo data), so turn them on here.
+os.environ.setdefault("LAB_ENDPOINTS", "1")
+
 import psycopg
 import pytest
 from psycopg import sql
