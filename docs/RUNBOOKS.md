@@ -100,3 +100,17 @@ Run this at least quarterly, and after any change to where backups are stored. T
 
    It must show `0 failed`, including `force rls ...` on every tenant table and the `audit immutability` checks.
 5. File the output with the drill record. A failing line is a finding: fix it and run the drill again; do not point the app at a restored database that failed.
+
+## 7. Partition warning or critical (PR D)
+
+Symptom: `docker compose ps` shows the `worker` container as `unhealthy`, and its log has a line such as `partition readiness critical: missing events_p202612; 4.2 days to the month boundary`.
+
+Meaning: ingest writes each event into its month's partition. A **critical** status means the current month is missing (ingest fails now), or next month is missing with 7 days or fewer to the boundary (ingest fails at the boundary). A **warning** means next month is missing with more than 7 days to go. Events for a month that has no partition cannot be stored.
+
+1. Read the missing names: `docker compose logs worker --tail=50`.
+2. Check the worker and database are up: `docker compose ps worker db`. If the worker is down, bring it back with `docker compose up -d worker`.
+3. Create the partitions by hand. This is idempotent and creates the months ahead: `docker compose run --rm migrate python migrate.py`.
+4. Restart the worker so it runs the storage check now: `docker compose restart worker`. The check runs at start and then hourly. Wait for `docker compose ps` to show `healthy`.
+5. If the migrate step fails, or the partition is still missing after step 4, treat it as an incident: events for that month are at risk. Record it on the incident log, and follow section 5 if it is reportable.
+
+The repository has no pager integration. The unhealthy state and the log line are the alert. Connect them to the hospital's monitoring if it is not already watched.

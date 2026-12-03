@@ -94,8 +94,8 @@ services:
       - /var/lib/soc/ansible-work:mode=0700,uid=10001,gid=10001,size=256m
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
-    healthcheck:   # unhealthy when the loop has not written its heartbeat for 15 min (longer than one Ansible job's default 600 s timeout)
-      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/worker-heartbeat') < 900 else 1)"]
+    healthcheck:   # unhealthy when the loop is stuck (no heartbeat for 15 min) or the last storage check was not ok (see worker.healthy)
+      test: ["CMD", "python", "-c", "import sys, worker; sys.exit(0 if worker.healthy() else 1)"]
       interval: 30s
       timeout: 5s
       retries: 3
