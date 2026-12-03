@@ -75,6 +75,7 @@ Wazuh and other senders: point them at `https://<host>/api/ingest/wazuh` (or `/a
 | `MAX_NTP_SKEW_SECONDS` | `5` | Clock check (CERT-In): a source whose events drift further than this from the server clock in the last 24 hours shows `ntp_in_sync: false` in `GET /api/data-flow` |
 | `MEDICAL_NET_CIDRS` | (unset) | Comma-separated medical device networks monitored passively by Suricata, e.g. `10.20.0.0/16`. A device sending to a public address is an `medical_device_unexpected_egress` alert |
 | `SOC_LOGIN_RATE_LIMIT` | `20` | Sign-in attempts per (source address, tenant, username) per 15 minutes. Over the limit: `429` with `Retry-After` |
+| `ALLOW_QUERY_INGEST_TOKEN` | `0` | `1` accepts an ingest key in `?token=` on `/api/ingest/*`. With `0` such a request gets `401`. Turn on only for a sender that cannot send an `Authorization` header |
 | `CERT_IN_DUE_SOON_MINUTES` | `120` | How close to its 6-hour CERT-In deadline an unreported alert is listed as `due_soon` in `GET /api/cert-in/sla` (1 to 360; a request can override it with `?due_soon_minutes=`) |
 | `STORAGE_MAINTENANCE_SECONDS` | `3600` | How often the worker creates upcoming partitions and drops expired ones |
 | `WORKER_POLL_SECONDS` | `5` | Seconds the response worker waits when the queue is empty (`worker.py`) |
@@ -233,7 +234,7 @@ trend (test plan step 4) can be tracked.
 The six `HC-*` rules are a pilot implementation of the P1 items in the healthcare detection report. Their event contract, required fields, tuning risks, and validation approach are in [docs/DETECTION_RULES.md](docs/DETECTION_RULES.md). The file-activity and backup-failure thresholds are starting values only; the rules have not been validated against hospital baselines. They emit alerts and do not perform containment.
 
 ## Wazuh integration
-- Wazuh alerts arrive at `POST /api/ingest/wazuh` with the hospital's ingest key (header, or `?token=` for Wazuh's integration). The key sets the hospital; `tenant` in the URL is ignored. Level 12+ is critical, 10+ high, 7+ medium.
+- Wazuh alerts arrive at `POST /api/ingest/wazuh` with the hospital's ingest key in an `Authorization: Bearer` header (the shipped Wazuh integration sends it this way). The key sets the hospital; `tenant` in the URL is ignored. Level 12+ is critical, 10+ high, 7+ medium.
 - Each alert may retain key facts (file path, process) internally in the `detail` column; API alert responses omit that raw field.
 - Rule 92213 (Sysmon file drop) has its own response step. Other Wazuh rules use a level-based step.
 - Repeats of the same rule, host, file and process within 10 minutes are suppressed. A different file alerts again.
@@ -252,7 +253,7 @@ The six `HC-*` rules are a pilot implementation of the P1 items in the healthcar
 - The owner password (`POSTGRES_PASSWORD`) is given only to the `migrate` service and to admins running `manage.py`. The app container never gets it.
 - Ingest keys are stored as SHA-256 hashes and shown once. Revoke a key that leaks; it stops at once.
 - Passwords are hashed with scrypt (N=2^14). Login returns the same error for a wrong password and an unknown user.
-- Wazuh's built-in integration cannot send headers, so `/api/ingest/*` also accepts `?token=` in the URL (an ingest key only). That URL can end up in logs, so keep the webhook on a private network or behind a reverse proxy.
+- `/api/ingest/*` accepts an ingest key in the URL (`?token=`) only when `ALLOW_QUERY_INGEST_TOKEN=1`. By default such a request gets `401`. The shipped Wazuh integration sends a header, so it does not need this. If you enable it, keep the URL out of logs and the webhook on a private network or behind a reverse proxy: URLs are written to logs and proxy history.
 - Serve the app over HTTPS behind a reverse proxy.
 - **MFA and login protection (PR 14) are built:** TOTP MFA, per-source login rate limits and account lockout. MFA needs `SOC_SECRET_KEY`. Set `SOC_REQUIRE_PRIVILEGED_MFA=1` so `hospital_admin`, `l2` and `vendor_admin` must enrol. Keep the app on a private network until the pilot review is complete.
 

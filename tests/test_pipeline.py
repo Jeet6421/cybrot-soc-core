@@ -117,13 +117,27 @@ def test_every_api_call_needs_a_session_or_an_ingest_key(world):
     assert world.client.get("/").status_code == 200  # the dashboard page itself is public
 
 
-def test_wazuh_ingest_accepts_key_in_query_only_on_ingest_paths(world):
+def test_wazuh_ingest_refuses_a_key_in_the_query_string_by_default(world):
     c.post("/api/reset")
+    assert soc.ALLOW_QUERY_INGEST_TOKEN is False  # the default: ALLOW_QUERY_INGEST_TOKEN unset
     assert world.client.post("/api/ingest/wazuh", json=wazuh_sample()).status_code == 401
+    # The key in the URL is not read at all, so the request is refused as unauthenticated.
+    r = world.client.post(f"/api/ingest/wazuh?token={world.ingest_token(CITY)}", json=wazuh_sample())
+    assert r.status_code == 401
+    # The header still works.
+    headers = {"Authorization": f"Bearer {world.ingest_token(CITY)}"}
+    assert world.client.post("/api/ingest/wazuh", json=wazuh_sample(), headers=headers).status_code == 200
+    # Query-string keys are not accepted outside ingest.
+    assert world.client.get(f"/api/metrics?token={world.ingest_token(CITY)}").status_code == 401
+
+
+def test_wazuh_ingest_accepts_a_key_in_the_query_string_only_when_opted_in(world, monkeypatch):
+    c.post("/api/reset")
+    monkeypatch.setattr(soc, "ALLOW_QUERY_INGEST_TOKEN", True)  # what ALLOW_QUERY_INGEST_TOKEN=1 sets
     r = world.client.post(f"/api/ingest/wazuh?token={world.ingest_token(CITY)}", json=wazuh_sample())
     assert r.status_code == 200 and r.get_json()["alert_id"]
     # A user session is not an ingest key, even in the query string.
     token = world.session(CITY, "hospital_admin")["Authorization"].split()[1]
     assert world.client.post(f"/api/ingest/wazuh?token={token}", json=wazuh_sample()).status_code == 403
-    # Query-string keys are not accepted outside ingest.
+    # Opting in does not open other routes to query-string tokens.
     assert world.client.get(f"/api/metrics?token={world.ingest_token(CITY)}").status_code == 401

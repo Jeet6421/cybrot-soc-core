@@ -26,6 +26,10 @@ ANALYSTS = os.environ.get("ANALYSTS", "analyst1,analyst2,analyst3").split(",")
 # Off by default. Set LAB_ENDPOINTS=1 only on a lab VM with synthetic data. Real deployments keep it at 0.
 LAB_ENDPOINTS = os.environ.get("LAB_ENDPOINTS", "0") == "1"
 LAB_PATHS = {"/api/demo", "/api/autolabel", "/api/reset"}
+# An ingest key in the URL (?token=) on /api/ingest/* is off by default: URLs are written to logs and proxy history.
+# Set ALLOW_QUERY_INGEST_TOKEN=1 only for a sender that cannot send an Authorization header. The shipped Wazuh
+# integration (wazuh/custom-soc-core) sends a header, so it does not need this.
+ALLOW_QUERY_INGEST_TOKEN = os.environ.get("ALLOW_QUERY_INGEST_TOKEN", "0") == "1"
 SESSION_HOURS = float(os.environ.get("SOC_SESSION_HOURS", "8"))
 PUBLIC_ROUTES = {("POST", "/api/login")}
 HOSPITAL_READ = ("hospital_admin", "l1", "l2", "viewer")
@@ -532,8 +536,8 @@ def _safe_alert(row):
 
 def _token_from_request():
     token = (request.headers.get("Authorization") or "").removeprefix("Bearer ").strip()
-    if not token and request.path.startswith("/api/ingest/"):
-        token = request.args.get("token", "")  # Wazuh's integration cannot send headers
+    if not token and ALLOW_QUERY_INGEST_TOKEN and request.path.startswith("/api/ingest/"):
+        token = request.args.get("token", "")  # opt-in only (ALLOW_QUERY_INGEST_TOKEN=1)
     return token
 
 
