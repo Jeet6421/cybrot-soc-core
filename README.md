@@ -60,7 +60,7 @@ Wazuh and other senders: point them at `https://<host>/api/ingest/wazuh` (or `/a
 | `POSTGRES_PASSWORD` | required in Docker | Password for the owner role `soc` (docker-compose only). Letters and digits only. |
 | `SOC_SESSION_HOURS` | `8` | How long a sign-in lasts |
 | `LAB_DATABASE_URL` | empty | Owner URL for the lab-only endpoints. Empty = `/api/demo`, `/api/autolabel`, `/api/reset` return 503. **Lab VM only.** |
-| `LAB_ENDPOINTS` | `1` (`0` in docker-compose) | `0` disables `/api/demo`, `/api/autolabel`, `/api/reset` (they return 404) |
+| `LAB_ENDPOINTS` | `0` | `1` enables `/api/demo`, `/api/autolabel`, `/api/reset` for lab and local demos only. With `0` they return 404 |
 | `ANALYSTS` | `analyst1,analyst2,analyst3` | Owner names for alerts, assigned round-robin per hospital, and the names handoffs can use |
 | `FP_TARGET` | not set | The false-positive ceiling the team agrees, as a fraction (e.g. `0.10`). Until set, the Review gate is `not_measured`. See [Detection quality](#detection-quality-fp_target). |
 | `MIN_LABEL_COVERAGE` | `0.80` | A rule and log source group is judged against `FP_TARGET` only when at least this share of its alerts carry a decisive verdict |
@@ -384,6 +384,10 @@ assets, critical/high SLA compliance, MTTD and MTTR, refused (unauthorized or cr
 The report holds counts, percentages and times only.
 
 ## Changes
+**Docs and lab default**
+- `LAB_ENDPOINTS` now defaults to `0` in the code, as well as in docker-compose. Local demos need `LAB_ENDPOINTS=1`.
+- Corrected README and runbook claims that the code contradicts: MFA is built (PR 14); handoffs return from, to and time, not the note; the dashboard does not show closing notes; `docs/MULTITENANT.md` is not in the repository; the hospital-facing portal wording; the offboarding export returns counts and a digest, not the records.
+
 **Essential fixes: approvals from trusted sources only**
 - `approved_change` is honoured only from events sent with a `change_management` log source key. From any other source it is cleared, so `HC-END-004`, `HC-OPS-002` and `HC-AUD-001` alert. A sender's own claim can no longer silence them.
 - `destination_approved` (`HC-DLP-002`) is still taken from the sender. Changing that needs a design decision, because it would alert on every ordinary feed.
@@ -421,11 +425,11 @@ The report holds counts, percentages and times only.
 - The design document `docs/MULTITENANT.md` is referenced in older sections but is not in this repository. Its role names (Platform admin, Hospital admin, SOC analyst, Viewer) differ from the roles above, which are the ones in the code.
 - Response approvals record an allowlisted action request and an independent `hospital_admin` or `l2` decision. They do not execute isolation, account-disabling or IP-blocking actions.
 - The database lets `l1` update alerts (acknowledge, hand off). Only the API stops `l1` from giving a verdict. Column-level rules would move this into the database.
-- Alert owners are still names from `ANALYSTS`, not user accounts.
+- Alert owners are still names from `ANALYSTS`. Handoffs record the user ids of both analysts, but the owner field is not yet linked to a user account.
 - Lab endpoints use the owner role through `LAB_DATABASE_URL`, so the lab VM holds the owner URL. Never set it with real data.
-- MFA, login rate limits and lockout are Phase 2.
+- MFA, login rate limits and lockout were added in PR 14 (see below).
 
-**v1.1 (tenants and ingest keys, Phase 1 of `docs/MULTITENANT.md`)**
+**v1.1 (tenants and ingest keys, Phase 1 of the multi-tenant design)**
 - New tables `tenants` (with a `default` lab tenant) and `ingest_keys` (hash only). Handoff history records the hospital.
 - Ingest keys: `/api/events` and `/api/ingest/wazuh` accept a key. The tenant comes from the key. A mismatched body tenant gets `403`.
 - Keys cannot call any other endpoint. Revoked and unknown keys get `401`.
@@ -436,14 +440,14 @@ The report holds counts, percentages and times only.
 **v1.0 (PostgreSQL)**
 - The database is PostgreSQL 16 (was SQLite). `DATABASE_URL` sets the connection; `docker compose` runs a `db` service with a named volume.
 - One connection per request, closed at the end of the request. The schema is created on the first connect to each database.
-- Row-level security and per-tenant roles are not in this version. They are the next step (see `docs/MULTITENANT.md`).
+- Row-level security and per-tenant roles are not in this version. They were the next step (the design document is not in this repository).
 - Weekly false-positive labels use ISO weeks (`2026-W47`). The old SQLite labels were `%Y-W%W`, so a week at a year boundary can get a different label.
 - SQLite data is not migrated. The prototype data is test data, so start with an empty database.
 - Tests create and drop their own PostgreSQL databases. They also check that an old `alerts` table gets the new columns.
 
 **v0.7.1**
-- The dashboard shows each alert's latest handoff under the summary ("Handoff: analyst2 -> analyst1: note").
-  Before this, a handoff note was saved in the history only, and the row showed only the closing note.
+- The dashboard shows each alert's latest handoff under the summary ("Handoff: analyst2 -> analyst1").
+  The handoff note is saved in the history, but the API does not return it, so the dashboard does not show it.
 - `GET /api/alerts` adds a `last_handoff` field (null when the alert was never handed off).
 
 **PR 16: Suricata sources, CERT-In clock check and threat taxonomy**
@@ -513,9 +517,9 @@ The report holds counts, percentages and times only.
 
 **v0.6**
 - Simple case queue: `POST /api/alerts/<id>/handoff` passes an open alert to another analyst, and
-  `GET /api/alerts/<id>/handoffs` shows the history (from, to, time, note). Closed alerts are refused (409).
+  `GET /api/alerts/<id>/handoffs` shows the history (from, to, time). The note is stored but not returned. Closed alerts are refused (409).
 - `POST /api/alerts/<id>/verdict` takes an optional `note`, kept as the alert's resolution.
-- Dashboard: "Hand off" button on open alerts, and the closing note shows under each alert.
+- Dashboard: "Hand off" button on open alerts. The closing note is not returned by the API, so it is not shown.
 - `GET /api/analysts` lists the analysts for the handoff.
 - `/api/reset` also clears handoff history.
 
@@ -556,4 +560,4 @@ The report holds counts, percentages and times only.
 - Live Wazuh connection on the VM (agents, Kali attacker VM)
 - Site-approved Ansible modules for each playbook, and per-tenant inventories. The shipped playbooks fail on purpose until a site adds them.
 - MISP and Sigma rule conversion
-- Hospital-facing portal and PDF reports. Tier-based feature gating exists (PR 17).
+- A richer hospital-facing portal and PDF reports. Hospital staff use the same dashboard today, with role limits. Tier-based gating for the executive report exists (PR 17).

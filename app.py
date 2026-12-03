@@ -22,8 +22,8 @@ import auth, detect, generate, hospital, tiers
 # Runtime connection, as the soc_app role (never the owner). Read at call time.
 ANALYSTS = os.environ.get("ANALYSTS", "analyst1,analyst2,analyst3").split(",")
 # Lab-only endpoints (synthetic data, demo load, reset). They need the owner role, so they use LAB_DATABASE_URL.
-# Set LAB_ENDPOINTS=0 in any environment where real logs or real analysts' work could be in the database.
-LAB_ENDPOINTS = os.environ.get("LAB_ENDPOINTS", "1") == "1"
+# Off by default. Set LAB_ENDPOINTS=1 only on a lab VM with synthetic data. Real deployments keep it at 0.
+LAB_ENDPOINTS = os.environ.get("LAB_ENDPOINTS", "0") == "1"
 LAB_PATHS = {"/api/demo", "/api/autolabel", "/api/reset"}
 SESSION_HOURS = float(os.environ.get("SOC_SESSION_HOURS", "8"))
 PUBLIC_ROUTES = {("POST", "/api/login")}
