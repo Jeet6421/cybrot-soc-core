@@ -252,12 +252,12 @@ def _refused(e):
     return jsonify(error=e.message), e.status
 
 
-def connect(url=None):
-    """A new connection as the runtime role. Raises if DATABASE_URL is not set."""
+def connect(url=None, **kwargs):
+    """A new connection as the runtime role. Raises if DATABASE_URL is not set. kwargs are libpq options."""
     url = url or os.environ.get("DATABASE_URL", "")
     if not url:
         raise RuntimeError("DATABASE_URL is required (the soc_app runtime connection string)")
-    return psycopg.connect(url, row_factory=_row_factory)
+    return psycopg.connect(url, row_factory=_row_factory, **kwargs)
 
 
 def _bind(conn, tenant, role, actor_id):
@@ -1595,6 +1595,18 @@ def _count_login_failure(c, row, tenant, reason):
     action = "auth.lockout" if state["locked"] else ("auth.mfa.fail" if reason == "mfa" else "auth.password.fail")
     _auth_event(c, tenant, row["user_role"], row["user_id"], action, "deny", reason)
     commit()
+
+
+@app.get("/healthz")
+def healthz():
+    """Readiness for Docker and monitoring. Public: it is not under /api/, so no session is needed. It answers
+    only ok or unavailable; a database URL, host or driver error is never returned."""
+    try:
+        with connect(connect_timeout=3) as conn:
+            conn.execute("SELECT 1").fetchone()
+    except Exception:
+        return jsonify(status="unavailable"), 503
+    return jsonify(status="ok"), 200
 
 
 @app.post("/api/login")
