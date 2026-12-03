@@ -45,8 +45,10 @@ nginx reads the certificate and key from `nginx/tls/` (git-ignored). Put two fil
 
 Edge settings are in `nginx/default.conf`: TLS 1.2 and 1.3 only, HSTS, `X-Content-Type-Options`, `X-Frame-Options: DENY`,
 a Content-Security-Policy, a 1 MB request body limit (the app's own default), and `server_tokens off`.
-The CSP allows `'unsafe-inline'` scripts and styles because `static/index.html` uses inline handlers. Remove that once the
-page moves to external files. The app trusts exactly one proxy hop (`ProxyFix`), so per-source login limits see the
+The CSP allows scripts and styles only from the app's own files, with no `'unsafe-inline'`. The pages are
+`static/index.html` and `static/vendor.html`, with their code in `static/index.js`, `static/vendor.js`, and their styles in
+`static/app.css`, `static/vendor.css`, and `static/utilities.css`. Do not add inline `<script>`, `<style>`, `on*=` handlers, or
+`style=` attributes: `tests/test_static_csp.py` fails if one appears. The app trusts exactly one proxy hop (`ProxyFix`), so per-source login limits see the
 real client address. Do not publish the app or the database on any other port.
 
 Wazuh and other senders: point them at `https://<host>/api/ingest/wazuh` (or `/api/events`). Use a certificate they trust.

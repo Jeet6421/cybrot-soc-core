@@ -12,8 +12,13 @@ PAGES = ("index.html", "vendor.html")
 API_PATH = re.compile(r"[\"'`](/api/[^\"'`\s]*)")
 
 
+LINKED = re.compile(r'(?:src|href)="/static/([^"]+)"')
+
+
 def _page(name):
-    return (STATIC / name).read_text(encoding="utf-8")
+    """The page plus the static files it loads. Its behaviour now lives in those files (PR P), so the checks read both."""
+    html = (STATIC / name).read_text(encoding="utf-8")
+    return "\n".join([html, *((STATIC / f).read_text(encoding="utf-8") for f in LINKED.findall(html))])
 
 
 def _called_paths():
@@ -58,11 +63,6 @@ def test_retired_fields_and_vendor_only_buttons_are_not_in_the_hospital_page():
     assert "to_owner" not in html
     for path in ("/api/demo", "/api/autolabel", "/api/reset"):
         assert path not in html
-
-
-def test_pages_have_no_external_scripts():
-    for name in PAGES:
-        assert "<script src" not in _page(name), name
 
 
 def test_the_hospital_page_hands_the_vendor_admin_to_the_control_plane():
