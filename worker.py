@@ -18,6 +18,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 import app as soc
+import partitions
 
 LEASE_SECONDS = int(os.environ.get("WORKER_LEASE_SECONDS", "120"))
 BATCH = int(os.environ.get("WORKER_BATCH", "10"))
@@ -28,6 +29,10 @@ BACKOFF_CAP = 900     # longest wait between attempts
 # Touched on every loop pass. The compose healthcheck fails when it is stale, which means the loop is stuck.
 # /tmp is tmpfs in the container, so the file is never written to disk.
 HEARTBEAT_FILE = os.environ.get("WORKER_HEARTBEAT_FILE", "/tmp/worker-heartbeat")
+HEARTBEAT_MAX_AGE_SECONDS = 900  # longer than one Ansible job's default 600 s timeout, so a long job is not a hang
+# The last storage check's status (ok, warning, critical or unknown), written each maintenance pass. The healthcheck
+# reads it, so a missing partition makes the container unhealthy and shows in `docker compose ps`.
+READINESS_FILE = os.environ.get("WORKER_READINESS_FILE", "/tmp/partition-readiness")
 
 
 class Retryable(Exception):
@@ -110,6 +115,26 @@ def heartbeat():
         pass
 
 
+def record_readiness(status):
+    """Keep the last storage status where the healthcheck can read it. Never stops the worker."""
+    try:
+        with open(READINESS_FILE, "w") as f:
+            f.write(status)
+    except OSError:
+        pass
+
+
+def healthy():
+    """Compose healthcheck: the loop turned recently, and the last storage check found every partition it needs."""
+    try:
+        age = time.time() - os.path.getmtime(HEARTBEAT_FILE)
+        with open(READINESS_FILE) as f:
+            status = f.read().strip()
+    except OSError:
+        return False
+    return age < HEARTBEAT_MAX_AGE_SECONDS and status == partitions.OK
+
+
 def main():
     # Register the Ansible executors. Imported here, after the exception classes exist, to avoid a cycle.
     import ansible_runner
@@ -123,9 +148,15 @@ def main():
             try:
                 with soc.connect() as conn:
                     created, dropped = maintain_storage(conn)
+                    readiness = partitions.check(conn)  # after creating: a partition made just now counts
                 print(f"storage maintenance: {created} partitions created; dropped {dropped}", flush=True)
+                record_readiness(readiness["status"])
+                if readiness["status"] != partitions.OK:
+                    print(f"partition readiness {readiness['status']}: missing {', '.join(readiness['missing'])}; "
+                          f"{readiness['days_to_boundary']} days to the month boundary", flush=True)
                 next_maintenance = time.monotonic() + MAINTENANCE_SECONDS
             except Exception as e:  # maintenance must never stop the worker; retry in five minutes
+                record_readiness("unknown")
                 print(f"storage maintenance failed: {type(e).__name__}; retrying in 300 seconds", flush=True)
                 next_maintenance = time.monotonic() + 300
         try:
