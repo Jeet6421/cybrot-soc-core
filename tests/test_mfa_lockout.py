@@ -7,7 +7,8 @@ import uuid
 import psycopg
 
 import auth
-from support import CITY, PASSWORD
+import manage
+from support import CITY, ORTHO, PASSWORD
 
 SECRET_KEY = "test-secret-key-for-pr14"
 
@@ -170,3 +171,214 @@ def test_non_privileged_account_is_not_affected_by_the_mfa_requirement(world, mo
     monkeypatch.setenv("SOC_REQUIRE_PRIVILEGED_MFA", "1")
     headers = {"Authorization": f"Bearer {sign_in(world, username).get_json()['token']}"}
     assert world.client.get("/api/alerts", headers=headers).status_code == 200
+
+
+# ---- Self-service disable, admin reset and the owner CLI -------------------------------------------
+
+def enrol_session(world, username, monkeypatch):
+    """Like enrol(), but also returns the session headers from before MFA was on, so a test can keep using them."""
+    monkeypatch.setenv("SOC_SECRET_KEY", SECRET_KEY)
+    token = sign_in(world, username).get_json()["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    setup = world.client.post("/api/mfa/setup", headers=headers)
+    assert setup.status_code == 200, setup.get_json()
+    secret = setup.get_json()["secret"]
+    ok = world.client.post("/api/mfa/verify", json={"code": auth.totp(secret)}, headers=headers)
+    assert ok.status_code == 200 and ok.get_json() == {"mfa_enabled": True}
+    return secret, headers
+
+
+def user_id(world, tenant, username):
+    with psycopg.connect(world.owner_url) as owner:
+        row = owner.execute("SELECT id FROM users WHERE tenant IS NOT DISTINCT FROM %s AND username = %s",
+                            (None if tenant == "platform" else tenant, username)).fetchone()
+    return row[0]
+
+
+def audit_count(world, actor_id, action, outcome=None):
+    """Audit rows written by this actor (the user themself) for one action."""
+    sql = "SELECT count(*) FROM audit_events WHERE actor_id = %s AND action = %s"
+    params = [actor_id, action]
+    if outcome is not None:
+        sql += " AND outcome = %s"
+        params.append(outcome)
+    with psycopg.connect(world.owner_url) as owner:
+        return owner.execute(sql, params).fetchone()[0]
+
+
+def reset_audit_count(world, uid):
+    """High-priority auth.mfa.reset rows that name this user as the resource (the actor is the admin or the CLI)."""
+    with psycopg.connect(world.owner_url) as owner:
+        return owner.execute(
+            "SELECT count(*) FROM audit_events WHERE tenant_id = %s AND action = 'auth.mfa.reset' "
+            "AND resource_id::text = %s AND metadata->>'priority' = 'high'",
+            (CITY, str(uid))).fetchone()[0]
+
+
+def mfa_required_at_sign_in(world, username):
+    r = sign_in(world, username)
+    return r.status_code == 401 and r.get_json().get("mfa_required") is True
+
+
+# ---- Self-service disable --------------------------------------------------------------------------
+
+def test_disable_needs_the_current_password_and_a_valid_code(world, monkeypatch):
+    username = new_username(world)
+    secret, headers = enrol_session(world, username, monkeypatch)
+    uid = user_id(world, CITY, username)
+
+    wrong_password = world.client.post("/api/mfa/disable", json={"password": "not the password",
+                                                                 "totp_code": next_step(secret)}, headers=headers)
+    wrong_code = world.client.post("/api/mfa/disable", json={"password": PASSWORD, "totp_code": "abcdef"},
+                                   headers=headers)
+    assert wrong_password.status_code == wrong_code.status_code == 401
+    assert wrong_password.get_json() == wrong_code.get_json(), "a wrong password and a wrong code look the same"
+    assert mfa_required_at_sign_in(world, username), "MFA must still be on after refused attempts"
+    assert audit_count(world, uid, "auth.mfa.disable.refused", "deny") >= 2
+
+
+def test_disable_turns_mfa_off_and_the_caller_keeps_their_session(world, monkeypatch):
+    username = new_username(world)
+    secret, headers = enrol_session(world, username, monkeypatch)
+    uid = user_id(world, CITY, username)
+
+    off = world.client.post("/api/mfa/disable", json={"password": PASSWORD, "totp_code": next_step(secret)},
+                            headers=headers)
+    assert off.status_code == 200 and off.get_json() == {"mfa_enabled": False}
+    assert world.client.get("/api/me", headers=headers).status_code == 200
+    assert sign_in(world, username).status_code == 200, "sign-in no longer asks for a code"
+    assert audit_count(world, uid, "auth.mfa.disable", "allow") >= 1
+
+
+def test_a_code_used_at_sign_in_cannot_be_reused_to_disable(world, monkeypatch):
+    username = new_username(world)
+    secret, headers = enrol_session(world, username, monkeypatch)
+    code = next_step(secret)
+    assert sign_in(world, username, code=code).status_code == 200
+
+    replay = world.client.post("/api/mfa/disable", json={"password": PASSWORD, "totp_code": code}, headers=headers)
+    assert replay.status_code == 401, "a code already accepted at sign-in must not turn MFA off"
+
+
+def test_disable_is_refused_when_mfa_is_not_on(world, monkeypatch):
+    monkeypatch.setenv("SOC_SECRET_KEY", SECRET_KEY)
+    username = new_username(world)
+    headers = {"Authorization": f"Bearer {sign_in(world, username).get_json()['token']}"}
+    r = world.client.post("/api/mfa/disable", json={"password": PASSWORD, "totp_code": "123456"}, headers=headers)
+    assert r.status_code == 409
+
+
+def test_privileged_admin_cannot_turn_off_their_own_mfa_when_it_is_required(world, monkeypatch):
+    username = f"adm-{uuid.uuid4().hex[:8]}"
+    r = world.client.post("/api/users", json={"username": username, "email": f"{username}@example.test",
+                                              "role": "hospital_admin", "password": PASSWORD},
+                          headers=world.session(CITY, "hospital_admin"))
+    assert r.status_code == 201
+    secret, headers = enrol_session(world, username, monkeypatch)
+    monkeypatch.setenv("SOC_REQUIRE_PRIVILEGED_MFA", "1")
+
+    refused = world.client.post("/api/mfa/disable", json={"password": PASSWORD, "totp_code": next_step(secret)},
+                                headers=headers)
+    assert refused.status_code == 403 and "cannot be turned off" in refused.get_json()["error"]
+    assert mfa_required_at_sign_in(world, username), "MFA must still be on"
+
+
+# ---- Admin reset (hospital_admin, other user, same hospital) ---------------------------------------
+
+def test_admin_reset_turns_mfa_off_and_ends_the_users_old_sessions(world, monkeypatch):
+    username = new_username(world)
+    _, old_headers = enrol_session(world, username, monkeypatch)
+    uid = user_id(world, CITY, username)
+
+    r = world.client.post(f"/api/users/{uid}/mfa/reset", headers=world.session(CITY, "hospital_admin"))
+    assert r.status_code == 200
+    assert r.get_json() == {"ok": True, "mfa_enabled": False, "token_version_advanced": True}
+    assert world.client.get("/api/me", headers=old_headers).status_code == 401, "old sessions must end"
+    assert sign_in(world, username).status_code == 200, "the user can sign in again without a code"
+    assert reset_audit_count(world, uid) >= 1
+
+
+def test_admin_reset_refuses_the_admins_own_account(world):
+    uid = user_id(world, CITY, "admin")
+    r = world.client.post(f"/api/users/{uid}/mfa/reset", headers=world.session(CITY, "hospital_admin"))
+    assert r.status_code == 400
+    assert "/api/mfa/disable" in r.get_json()["error"]
+
+
+def test_admin_reset_refuses_a_user_without_mfa(world):
+    username = new_username(world)
+    uid = user_id(world, CITY, username)
+    r = world.client.post(f"/api/users/{uid}/mfa/reset", headers=world.session(CITY, "hospital_admin"))
+    assert r.status_code == 409
+
+
+def test_only_hospital_admins_can_reset_mfa(world, monkeypatch):
+    username = new_username(world)
+    enrol_session(world, username, monkeypatch)
+    uid = user_id(world, CITY, username)
+    for role in ("l1", "l2", "viewer"):
+        r = world.client.post(f"/api/users/{uid}/mfa/reset", headers=world.session(CITY, role))
+        assert r.status_code == 403, role
+    assert mfa_required_at_sign_in(world, username), "a refused reset must leave MFA on"
+
+
+def test_admin_reset_cannot_reach_another_hospitals_user(world):
+    username = f"ortho-{uuid.uuid4().hex[:8]}"
+    r = world.client.post("/api/users", json={"username": username, "email": f"{username}@example.test",
+                                              "role": "l1", "password": PASSWORD},
+                          headers=world.session(ORTHO, "hospital_admin"))
+    assert r.status_code == 201, r.get_json()
+    uid = user_id(world, ORTHO, username)
+    r = world.client.post(f"/api/users/{uid}/mfa/reset", headers=world.session(CITY, "hospital_admin"))
+    assert r.status_code == 404, "the reset must be scoped to the caller's own hospital"
+
+
+# ---- Owner CLI recovery (manage.py reset-mfa) ------------------------------------------------------
+
+def test_owner_cli_resets_a_locked_out_admin_and_records_who_did_it(world, monkeypatch, capsys):
+    username = f"adm-{uuid.uuid4().hex[:8]}"
+    r = world.client.post("/api/users", json={"username": username, "email": f"{username}@example.test",
+                                              "role": "hospital_admin", "password": PASSWORD},
+                          headers=world.session(CITY, "hospital_admin"))
+    assert r.status_code == 201
+    _, old_headers = enrol_session(world, username, monkeypatch)
+    uid = user_id(world, CITY, username)
+
+    assert manage.main(["reset-mfa", CITY, username]) == 0
+    assert f"MFA reset for {username}" in capsys.readouterr().out
+    assert world.client.get("/api/me", headers=old_headers).status_code == 401
+    assert sign_in(world, username).status_code == 200
+
+    with psycopg.connect(world.owner_url) as owner:
+        row = owner.execute(
+            "SELECT actor_id, actor_role, auth_context, metadata->>'via', metadata->>'priority', "
+            "metadata->>'token_version_advanced' FROM audit_events "
+            "WHERE tenant_id = %s AND action = 'auth.mfa.reset' AND resource_id::text = %s "
+            "ORDER BY occurred_at DESC LIMIT 1", (CITY, str(uid))).fetchone()
+    assert row == (None, "owner_cli", "system", "owner_cli", "high", "true")
+
+
+def test_owner_cli_refuses_a_second_reset_and_unknown_users(world, monkeypatch, capsys):
+    username = new_username(world)
+    enrol_session(world, username, monkeypatch)
+    assert manage.main(["reset-mfa", CITY, username]) == 0
+    capsys.readouterr()
+
+    assert manage.main(["reset-mfa", CITY, username]) == 1
+    assert "MFA is not enabled" in capsys.readouterr().err
+    assert manage.main(["reset-mfa", CITY, f"nobody-{uuid.uuid4().hex[:6]}"]) == 1
+    assert "user not found" in capsys.readouterr().err
+
+
+def test_owner_cli_only_looks_in_the_tenant_it_is_given(world, monkeypatch, capsys):
+    username = new_username(world)
+    enrol_session(world, username, monkeypatch)
+    assert manage.main(["reset-mfa", ORTHO, username]) == 1
+    assert "user not found" in capsys.readouterr().err
+    assert mfa_required_at_sign_in(world, username), "the wrong tenant must not reset the account"
+
+
+def test_owner_cli_maps_the_platform_tenant_to_the_vendor_account(world, capsys):
+    # The vendor has no MFA in the shared fixtures, so the refusal proves the account was found under 'platform'.
+    assert manage.main(["reset-mfa", "platform", "vendor"]) == 1
+    assert "MFA is not enabled" in capsys.readouterr().err

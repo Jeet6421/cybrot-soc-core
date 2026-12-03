@@ -1159,6 +1159,42 @@ CREATE OR REPLACE FUNCTION auth_mfa_enable(p_user_id bigint, p_step bigint) RETU
   SELECT EXISTS (SELECT 1 FROM done)
 $$;
 
+-- PR H: self-service MFA disable and admin or owner reset. The runtime role never writes MFA columns directly.
+CREATE OR REPLACE FUNCTION auth_password_hash(p_user_id bigint) RETURNS text
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+  SELECT password_hash FROM users WHERE id = p_user_id
+$$;
+
+-- Self-service disable. The caller has already proved the password and a fresh code. The step is recorded, so the same
+-- code cannot turn MFA off after it was used. Disabling does not end the caller's own session.
+CREATE OR REPLACE FUNCTION auth_mfa_disable(p_user_id bigint, p_step bigint) RETURNS boolean
+  LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+  WITH done AS (
+    UPDATE users SET mfa_enabled = FALSE, mfa_secret_enc = NULL, mfa_last_counter = p_step
+    WHERE id = p_user_id AND mfa_enabled AND (mfa_last_counter IS NULL OR mfa_last_counter < p_step)
+    RETURNING 1)
+  SELECT EXISTS (SELECT 1 FROM done)
+$$;
+
+-- Admin or owner reset. Clears MFA and advances token_version, so every existing session of that user stops at once.
+-- Scoped to one tenant, so a hospital admin cannot reach another hospital's account.
+CREATE OR REPLACE FUNCTION auth_mfa_reset(p_user_id bigint, p_tenant text) RETURNS boolean
+  LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+  WITH done AS (
+    UPDATE users SET mfa_enabled = FALSE, mfa_secret_enc = NULL, mfa_last_counter = NULL,
+                     token_version = token_version + 1
+    WHERE id = p_user_id AND tenant IS NOT DISTINCT FROM p_tenant AND is_active AND mfa_enabled
+    RETURNING 1)
+  SELECT EXISTS (SELECT 1 FROM done)
+$$;
+
+REVOKE ALL ON FUNCTION auth_password_hash(bigint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION auth_mfa_disable(bigint, bigint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION auth_mfa_reset(bigint, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION auth_password_hash(bigint) TO soc_app;
+GRANT EXECUTE ON FUNCTION auth_mfa_disable(bigint, bigint) TO soc_app;
+GRANT EXECUTE ON FUNCTION auth_mfa_reset(bigint, text) TO soc_app;
+
 REVOKE ALL ON FUNCTION auth_login_rate_spend(text, text, text, integer, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION auth_user_security(bigint) FROM PUBLIC;
 REVOKE ALL ON FUNCTION auth_login_failed(bigint, integer, integer) FROM PUBLIC;

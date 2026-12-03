@@ -48,6 +48,8 @@ ROUTE_ROLES = {
     ("POST", "/api/users"): {"hospital_admin"},
     ("PATCH", "/api/users/<int:uid>"): {"hospital_admin"},
     ("POST", "/api/users/<int:uid>/disable"): {"hospital_admin"},
+    ("POST", "/api/users/<int:uid>/mfa/reset"): {"hospital_admin"},
+    ("POST", "/api/mfa/disable"): {"session"},
     ("GET", "/api/log-sources"): set(HOSPITAL_READ),
     ("POST", "/api/log-sources"): {"hospital_admin"},
     ("POST", "/api/log-sources/<int:sid>/disable"): {"hospital_admin"},
@@ -1237,6 +1239,31 @@ def disable_user(uid):
     audit("user.disable", row["username"])
     commit()
     return jsonify(ok=True)
+
+
+@app.post("/api/users/<int:uid>/mfa/reset")
+def reset_user_mfa(uid):
+    """A hospital admin clears another user's MFA, for example after a lost authenticator. The user's sessions stop at
+    once. Their own MFA is turned off with POST /api/mfa/disable, which needs their password and code."""
+    tenant = hospital_scope("hospital_admin")
+    if uid == g.identity["actor_id"]:
+        raise Refuse(400, "use POST /api/mfa/disable to turn off your own MFA")
+    c = db()
+    row = c.execute("SELECT username, mfa_enabled FROM users WHERE id=%s AND is_active AND tenant=%s",
+                    (uid, tenant)).fetchone()
+    if not row:
+        raise Refuse(404, "user not found or inactive")
+    if not row["mfa_enabled"]:
+        raise Refuse(409, "MFA is not enabled for this user")
+    if not c.execute("SELECT auth_mfa_reset(%s, %s)", (uid, tenant)).fetchone()[0]:
+        raise Refuse(409, "MFA state changed; try again")
+    _record_current_audit(
+        c, action="auth.mfa.reset", resource_type="user", resource_id=uid,
+        resource_classification="security_event",
+        metadata={"priority": "high", "token_version_advanced": True})
+    audit("auth.mfa.reset", row["username"])
+    commit()
+    return jsonify(ok=True, mfa_enabled=False, token_version_advanced=True)
 
 
 @app.get("/api/log-sources")
