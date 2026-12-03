@@ -1002,6 +1002,19 @@ ALTER TABLE ingest_rate FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS ingest_rate_tenant ON ingest_rate;
 CREATE POLICY ingest_rate_tenant ON ingest_rate FOR ALL
   USING (tenant_id = app_tenant()) WITH CHECK (tenant_id = app_tenant());
+-- A quota window must belong to a log source of the same hospital. The window is a transient counter (pruned after two
+-- days), so one that points at no such source is dropped before the constraint is added. The default 0 is not a source
+-- id, so it goes: a write without a source fails here instead of against some other row.
+ALTER TABLE ingest_rate ALTER COLUMN log_source_id DROP DEFAULT;
+DO $ingest_rate_fk$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ingest_rate_log_source_tenant_fk') THEN
+    DELETE FROM ingest_rate r WHERE NOT EXISTS (
+      SELECT 1 FROM log_sources s WHERE s.id = r.log_source_id AND s.tenant = r.tenant_id);
+    ALTER TABLE ingest_rate ADD CONSTRAINT ingest_rate_log_source_tenant_fk
+      FOREIGN KEY (log_source_id, tenant_id) REFERENCES log_sources(id, tenant);
+  END IF;
+END $ingest_rate_fk$;
 
 REVOKE ALL ON ingest_rate FROM PUBLIC;
 GRANT SELECT, INSERT, UPDATE ON ingest_rate TO soc_app;

@@ -213,7 +213,7 @@ trend (test plan step 4) can be tracked.
 - `scripts/`    attack simulations and load test (see above)
 - `static/`     triage dashboard (`index.html`)
 - `tests/`      pytest suite: `test_rbac_rls.py` (isolation inside PostgreSQL), `test_identity.py` (roles through the API), `test_tenants.py` (keys and log sources), the rest for detection, handoff, playbook and tools; `support.py` holds shared helpers; `fixtures/` holds a real Wazuh alert (Sysmon rule 92213)
-- `wazuh/`      Wazuh rules and webhook config (tuning rules 100200 and 100201 tested on the lab Windows VM)
+- `wazuh/`      Wazuh rules and webhook config (tuning rules 100200 and 100201: the lab Windows VM test claim is pending team confirmation; see `wazuh/README.md` step 4)
 - `.github/workflows/tests.yml`  runs the tests and the Docker build on every push and pull request
 
 ## Built-in detection rules
@@ -237,7 +237,7 @@ The six `HC-*` rules are a pilot implementation of the P1 items in the healthcar
 - Each alert may retain key facts (file path, process) internally in the `detail` column; API alert responses omit that raw field.
 - Rule 92213 (Sysmon file drop) has its own response step. Other Wazuh rules use a level-based step.
 - Repeats of the same rule, host, file and process within 10 minutes are suppressed. A different file alerts again.
-- Tuning rule 100200 in `wazuh/local_rules.xml` silences the benign PowerShell execution-policy test file.
+- Tuning rule 100200 in `wazuh/local_rules.xml` silences the benign PowerShell execution-policy test file. Not yet confirmed on the lab VM (see `wazuh/README.md` step 4).
   Tested on the lab Windows VM (v0.5): the `__PSScriptPolicyTest_*` file is suppressed, and a different file dropped
   in the same folder still raises rule 92213.
 - Tuning rule 100201 silences Disk Cleanup (`cleanmgr.exe`) drops of signed Windows DLLs into a temp GUID folder.
@@ -534,7 +534,7 @@ The report holds counts, percentages and times only.
 - `SUSPICIOUS_PROCESS` now catches the PowerShell encoded-command flags `-e`, `-ec`, `-enc` and `-EncodedCommand`
   when followed by a base64 payload. The old `-enc ` check missed the `-E` form that Atomic Red Team uses.
 - Tests for the flag forms and for plain text that must not match (`tests/test_detect.py`).
-- Wazuh rule 100200 tested on the lab Windows VM.
+- Wazuh rule 100200: the lab Windows VM test claim is pending team confirmation. `wazuh/README.md` step 4 says it is untested, so do not rely on it until confirmed.
 
 **v0.4**
 - Attack simulations (`scripts/attack_sim.py`) and load test (`scripts/load_test.py`) from the test plan.
