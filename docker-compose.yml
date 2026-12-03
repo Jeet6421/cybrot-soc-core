@@ -67,6 +67,12 @@ services:
       - /tmp
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
+    healthcheck:   # the public /healthz: fails when the app or its database is down (stdlib only; the image has no curl)
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
   worker:
     build: .
     restart: unless-stopped
@@ -88,6 +94,12 @@ services:
       - /var/lib/soc/ansible-work:mode=0700,uid=10001,gid=10001,size=256m
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
+    healthcheck:   # unhealthy when the loop has not written its heartbeat for 15 min (longer than one Ansible job's default 600 s timeout)
+      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/worker-heartbeat') < 900 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     volumes:
       - ansible-creds:/var/lib/soc/ansible-creds:ro
   nginx:

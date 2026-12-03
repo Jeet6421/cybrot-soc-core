@@ -25,6 +25,9 @@ POLL_SECONDS = float(os.environ.get("WORKER_POLL_SECONDS", "5"))
 MAINTENANCE_SECONDS = float(os.environ.get("STORAGE_MAINTENANCE_SECONDS", "3600"))
 BACKOFF_BASE = 5      # seconds before the first retry
 BACKOFF_CAP = 900     # longest wait between attempts
+# Touched on every loop pass. The compose healthcheck fails when it is stale, which means the loop is stuck.
+# /tmp is tmpfs in the container, so the file is never written to disk.
+HEARTBEAT_FILE = os.environ.get("WORKER_HEARTBEAT_FILE", "/tmp/worker-heartbeat")
 
 
 class Retryable(Exception):
@@ -97,6 +100,16 @@ def maintain_storage(conn):
     return created, [(row[0], row[1]) for row in dropped]
 
 
+def heartbeat():
+    """Record that the loop is still turning. Writing it must never stop the worker."""
+    try:
+        with open(HEARTBEAT_FILE, "a"):
+            pass
+        os.utime(HEARTBEAT_FILE, None)
+    except OSError:
+        pass
+
+
 def main():
     # Register the Ansible executors. Imported here, after the exception classes exist, to avoid a cycle.
     import ansible_runner
@@ -105,6 +118,7 @@ def main():
     print(f"worker {worker_id} started", flush=True)
     next_maintenance = 0.0
     while True:
+        heartbeat()
         if time.monotonic() >= next_maintenance:
             try:
                 with soc.connect() as conn:
