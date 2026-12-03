@@ -479,7 +479,9 @@ def _record_current_audit(db_session, *, action, resource_type, resource_id=None
 
 def raise_alert(c, tenant, rule, sev, summary, key, event_ts, attack_id=None, source="builtin",
                 detail="", step=None, log_source_id=None, threat_category=None):
-    dup = c.execute("SELECT 1 FROM alerts WHERE rule=%s AND tenant=%s AND dkey=%s AND event_ts>=%s",
+    # A closed alert (verdict given) does not suppress a repeat: an attack after quick triage must alert again.
+    dup = c.execute("SELECT 1 FROM alerts WHERE rule=%s AND tenant=%s AND dkey=%s AND event_ts>=%s "
+                    "AND status <> 'closed'",
                     (rule, tenant, key, detect._ago(event_ts, 10))).fetchone() if event_ts else None
     if dup:
         return None
