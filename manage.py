@@ -10,9 +10,10 @@ Typical first setup (inside the compose network; see README):
 
 Passwords are read from a prompt and never appear in the command line or the shell history.
 """
-import argparse, getpass, hashlib, os, sys
+import argparse, getpass, hashlib, os, sys, uuid
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 import auth, hospital
 
@@ -84,6 +85,27 @@ def create_ingest_key(conn, tenant, log_source_name, label=""):
     return key
 
 
+def reset_mfa(conn, tenant, username):
+    """Owner recovery for an admin or vendor account that lost its authenticator. Clears MFA, ends the user's sessions
+    and writes a high-priority audit row. The owner has no API session, so the row records the CLI as its actor."""
+    tenant_id = None if tenant == auth.PLATFORM_TENANT else tenant
+    row = conn.execute("SELECT id, mfa_enabled FROM users WHERE tenant IS NOT DISTINCT FROM %s AND username = %s "
+                       "AND is_active", (tenant_id, username)).fetchone()
+    if not row:
+        raise ValueError("user not found or inactive in this tenant")
+    if not row[1]:
+        raise ValueError("MFA is not enabled for this user")
+    conn.execute("UPDATE users SET mfa_enabled = FALSE, mfa_secret_enc = NULL, mfa_last_counter = NULL, "
+                 "token_version = token_version + 1 WHERE id = %s", (row[0],))
+    conn.execute(
+        "INSERT INTO audit_events(tenant_id, actor_id, actor_role, auth_context, action, resource_type, resource_id, "
+        "resource_classification, outcome, metadata, request_id) "
+        "VALUES (%s, NULL, 'owner_cli', 'system', 'auth.mfa.reset', 'user', %s, 'security_event', 'allow', %s, %s)",
+        (tenant, str(row[0]), Jsonb({"priority": "high", "token_version_advanced": True, "via": "owner_cli"}),
+         f"owner-cli-{uuid.uuid4().hex}"))
+    return row[0]
+
+
 def _owner_connection():
     url = os.environ.get(MIGRATE_ENV, "")
     if not url:
@@ -101,6 +123,7 @@ def main(argv=None):
     p.add_argument("--kind", default="")
     p = sub.add_parser("create-ingest-key"); p.add_argument("tenant"); p.add_argument("log_source")
     p.add_argument("--label", default="")
+    p = sub.add_parser("reset-mfa"); p.add_argument("tenant"); p.add_argument("username")
     args = ap.parse_args(argv)
     try:
         with _owner_connection() as conn:
@@ -120,6 +143,9 @@ def main(argv=None):
                 key = create_ingest_key(conn, args.tenant, args.log_source, args.label)
                 print("ingest key (shown once; store it in the log source's config):")
                 print(key)
+            elif args.cmd == "reset-mfa":
+                uid = reset_mfa(conn, args.tenant, args.username)
+                print(f"MFA reset for {args.username} (id {uid}); their sessions are signed out")
             conn.commit()
     except (ValueError, psycopg.Error) as e:
         print(f"refused: {e}", file=sys.stderr)
