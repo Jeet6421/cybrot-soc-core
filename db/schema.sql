@@ -729,9 +729,9 @@ BEGIN
   DELETE FROM alerts WHERE tenant = p_tenant;
   DELETE FROM events WHERE tenant = p_tenant;
   DELETE FROM assets WHERE tenant_id = p_tenant;
+  DELETE FROM ingest_rate WHERE tenant_id = p_tenant;  -- before log_sources: its foreign key refers to them
   DELETE FROM ingest_keys WHERE tenant = p_tenant;
   DELETE FROM log_sources WHERE tenant = p_tenant;
-  DELETE FROM ingest_rate WHERE tenant_id = p_tenant;
   DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE tenant = p_tenant);
   UPDATE users SET username = 'purged-' || id::text, email = 'purged+' || id::text || '@invalid.local',
     is_active = FALSE, status = 'disabled', token_version = token_version + 1, password_hash = 'purged'
