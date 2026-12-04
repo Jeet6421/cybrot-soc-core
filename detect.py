@@ -1,14 +1,16 @@
 """Detection rules. Each rule looks at the new event + recent history in the database
 and returns (rule, severity, summary, dedupe_key) or None."""
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+from zoneinfo import ZoneInfo
 
 FMT = "%Y-%m-%dT%H:%M:%S"
 SUSPICIOUS = ["mimikatz", "certutil -urlcache", "nc -e", "vssadmin delete shadows"]
 # PowerShell accepts -e, -ec, -enc and -EncodedCommand (case-insensitive). Require a base64-looking
 # payload after the flag so plain words like "-encoding" or "-e C:\path" don't match.
 ENCODED_COMMAND = re.compile(r"(?i)\s-(e|ec|enc|encodedcommand)\s+[A-Za-z0-9+/]{16,}={0,2}")
-OFFHOURS = (range(0, 6), range(22, 24))  # 22:00-05:59
 
 # Report-priority P1 detections. These defaults are pilot thresholds/signatures, not
 # production-ready hospital policy; see docs/DETECTION_RULES.md before enabling feeds.
@@ -82,6 +84,45 @@ def wazuh_detail(a):
     return (detail or str(a.get("full_log") or ""))[:500]
 
 
+@dataclass(frozen=True)
+class Settings:
+    """One hospital's detection settings (PR M). The defaults are the pilot values above, so the rules behave as before
+    until a hospital changes them. hospital.py holds the bounds, and db/schema.sql enforces the same bounds."""
+    time_zone: str = "UTC"
+    offhours_start_hour: int = 22  # off-hours: 22:00 to 05:59 on the clinic's clock by default
+    offhours_end_hour: int = 6
+    hc_end_001_file_threshold: int = HC_END_001_FILE_THRESHOLD
+    hc_end_001_window_minutes: int = HC_END_001_WINDOW_MINUTES
+    hc_ops_002_failure_threshold: int = HC_OPS_002_FAILURE_THRESHOLD
+    hc_ops_002_window_minutes: int = HC_OPS_002_WINDOW_MINUTES
+
+
+DEFAULT_SETTINGS = Settings()
+
+
+@lru_cache(maxsize=64)
+def _zone(name):
+    return ZoneInfo(name)
+
+
+def is_offhours(hour, start, end):
+    """True when a clock hour in the clinic's time zone falls in the off-hours window. A window that crosses midnight
+    (the default, 22 to 6) covers [start, 24) and [0, end). When start equals end there is no window."""
+    if start == end:
+        return False
+    if start < end:
+        return start <= hour < end
+    return hour >= start or hour < end
+
+
+def _span(minutes):
+    """A window in words for a summary: '24 hours', or '5 min' when it is not a whole number of hours."""
+    if minutes % 60 == 0:
+        hours = minutes // 60
+        return f"{hours} hour" if hours == 1 else f"{hours} hours"
+    return f"{minutes} min"
+
+
 def parse_ts(value):
     """An event or alert time as an aware UTC datetime. Takes a datetime, or the canonical 'YYYY-MM-DDTHH:MM:SS'
     text, which has no zone and is UTC. Windows are counted with these datetimes, never with text."""
@@ -97,7 +138,7 @@ def _ago(ts, minutes):
 NO_BOUND = 2 ** 63 - 1  # the largest BIGINT: "count every stored event"
 
 
-def evaluate(db, ev, max_id=NO_BOUND):
+def evaluate(db, ev, max_id=NO_BOUND, settings=DEFAULT_SETTINGS):
     """Rules for one stored event. The window counts only events with id <= max_id, so a batch that was inserted
     up front is judged exactly as if its events had been stored one by one, in order."""
     t, tenant = ev["type"], ev["tenant"]
@@ -117,8 +158,9 @@ def evaluate(db, ev, max_id=NO_BOUND):
                        "AND ts>=%s AND ts<=%s AND id<=%s", (tenant, ev["user"], _ago(ts, 10), ts, max_id)).fetchone()[0]
         if n >= 15:
             return ("BULK_RECORD_ACCESS", "high", f"{ev['user']} opened {n} patient records in 10 min", ev["user"])
-        if any(ts.hour in r for r in OFFHOURS):
-            return ("OFFHOURS_ACCESS", "low", f"{ev['user']} accessed a record at {ts:%H:%M}", ev["user"])
+        local = ts.astimezone(_zone(settings.time_zone))  # the clinic's clock, not UTC
+        if is_offhours(local.hour, settings.offhours_start_hour, settings.offhours_end_hour):
+            return ("OFFHOURS_ACCESS", "low", f"{ev['user']} accessed a record at {local:%H:%M}", ev["user"])
     elif t == "process_start":
         raw = ev.get("detail") or ""
         cmd = raw.lower()
@@ -133,11 +175,11 @@ def evaluate(db, ev, max_id=NO_BOUND):
         n = db.execute(
             "SELECT COUNT(DISTINCT detail) FROM events WHERE tenant=%s AND host=%s "
             "AND type IN ('file_rename','file_modify','file_delete') AND ts>=%s AND ts<=%s AND id<=%s",
-            (tenant, ev["host"], _ago(ts, HC_END_001_WINDOW_MINUTES), ts, max_id),
+            (tenant, ev["host"], _ago(ts, settings.hc_end_001_window_minutes), ts, max_id),
         ).fetchone()[0]
-        if n >= HC_END_001_FILE_THRESHOLD:
+        if n >= settings.hc_end_001_file_threshold:
             return ("HC-END-001", "critical",
-                    f"{n} distinct file changes on {ev['host']} in {HC_END_001_WINDOW_MINUTES} min", ev["host"])
+                    f"{n} distinct file changes on {ev['host']} in {settings.hc_end_001_window_minutes} min", ev["host"])
 
     if t in ENDPOINT_TAMPER_TYPES and ev.get("approved_change") is not True:
         return ("HC-END-004", "high", f"Endpoint security control changed on {host}: {t}", host)
@@ -155,10 +197,11 @@ def evaluate(db, ev, max_id=NO_BOUND):
         n = db.execute(
             "SELECT COUNT(*) FROM events WHERE tenant=%s AND host=%s AND type='backup_job_failed' AND ts>=%s AND ts<=%s "
             "AND id<=%s",
-            (tenant, ev["host"], _ago(ts, HC_OPS_002_WINDOW_MINUTES), ts, max_id),
+            (tenant, ev["host"], _ago(ts, settings.hc_ops_002_window_minutes), ts, max_id),
         ).fetchone()[0]
-        if n >= HC_OPS_002_FAILURE_THRESHOLD:
-            return ("HC-OPS-002", "high", f"{n} backup failures on {ev['host']} in 24 hours", ev["host"])
+        if n >= settings.hc_ops_002_failure_threshold:
+            return ("HC-OPS-002", "high",
+                    f"{n} backup failures on {ev['host']} in {_span(settings.hc_ops_002_window_minutes)}", ev["host"])
 
     if t in {"network_flow", "network_boundary_violation"} and ev.get("boundary_violation") is True:
         src, dst = ev.get("src_zone"), ev.get("dst_zone")

@@ -1436,5 +1436,31 @@ $$;
 REVOKE ALL ON FUNCTION silent_log_sources() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION silent_log_sources() TO soc_app;
 
+-- ---- PR M: per-hospital detection settings ----------------------------------------------------------------------
+-- A hospital's own clock (IANA time zone) and the bounds of its rule thresholds. The defaults are the pilot values in
+-- detect.py, and time_zone is UTC, which is what the rules used before. The bounds here match hospital.DETECTION_BOUNDS.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS time_zone TEXT NOT NULL DEFAULT 'UTC';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS offhours_start_hour INTEGER NOT NULL DEFAULT 22;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS offhours_end_hour INTEGER NOT NULL DEFAULT 6;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS hc_end_001_file_threshold INTEGER NOT NULL DEFAULT 50;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS hc_end_001_window_minutes INTEGER NOT NULL DEFAULT 5;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS hc_ops_002_failure_threshold INTEGER NOT NULL DEFAULT 3;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS hc_ops_002_window_minutes INTEGER NOT NULL DEFAULT 1440;
+DO $detection$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'tenants_detection_check') THEN
+    ALTER TABLE tenants ADD CONSTRAINT tenants_detection_check CHECK (
+      length(time_zone) <= 64 AND time_zone ~ '^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$'
+      AND offhours_start_hour BETWEEN 0 AND 23 AND offhours_end_hour BETWEEN 0 AND 23
+      AND offhours_start_hour <> offhours_end_hour
+      AND hc_end_001_file_threshold BETWEEN 10 AND 1000 AND hc_end_001_window_minutes BETWEEN 1 AND 60
+      AND hc_ops_002_failure_threshold BETWEEN 2 AND 20 AND hc_ops_002_window_minutes BETWEEN 60 AND 2880);
+  END IF;
+END $detection$;
+-- The hospital's own admin changes these, through tenants_update (own tenant, hospital_admin only). Column grants only:
+-- the hospital cannot touch service_tier or retention_days, which the vendor sets.
+GRANT UPDATE (time_zone, offhours_start_hour, offhours_end_hour, hc_end_001_file_threshold,
+              hc_end_001_window_minutes, hc_ops_002_failure_threshold, hc_ops_002_window_minutes) ON tenants TO soc_app;
+
 -- Create the partitions this database needs now (idempotent; the worker repeats it hourly).
 SELECT ensure_time_partitions();
