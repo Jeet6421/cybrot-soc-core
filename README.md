@@ -344,6 +344,7 @@ Events and Wazuh alerts sent with a key are stored under that key's hospital and
 | `GET /api/detection-quality` | hospital roles; vendor with break-glass | Per (rule, log source) label coverage, observed and bounded false-positive rates, tuning eligibility |
 | `GET /api/soc-visibility` | hospital roles; vendor with break-glass | Asset monitoring and EDR coverage, unknown or unmanaged assets, refused requests |
 | `GET/POST /api/users`, `PATCH /api/users/<id>`, `POST /api/users/<id>/disable` | `hospital_admin` | Users of one hospital; role changes and disablement revoke existing sessions |
+| `GET /api/response-actions` | hospital roles | Each response action with its tier, target and `configured` flag. An unconfigured action is accepted but fails when it runs, so the console labels it before submission. Only a reviewed change in `playbooks.py` sets `configured` |
 | `GET/PUT /api/detection-settings` | `hospital_admin` | The hospital's IANA `time_zone` (off-hours are read on its clock) and bounded thresholds for `OFFHOURS_ACCESS`, `HC-END-001` and `HC-OPS-002`. Fields left out keep their value; each change is audited |
 | `GET/POST /api/log-sources`, `POST /api/log-sources/<id>/disable` | read: hospital roles; write: `hospital_admin` | Log sources |
 | `GET/POST /api/credentials`, `POST /api/credentials/<id>/revoke` | `hospital_admin` | Ingest keys |

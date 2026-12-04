@@ -33,6 +33,10 @@ class Playbook:
     medical_safe: bool = False
     # features: service-tier features the action needs (see tiers.py). A read_only snapshot needs none.
     features: tuple = ("automated_containment",)
+    # configured: the site has replaced the fail-on-purpose task with its approved module. Only a reviewed change sets it
+    # to True, together with the new digest. False means a request is accepted but fails when it runs, so the console
+    # labels the action before an analyst submits it.
+    configured: bool = False
 
 
 ALLOWLIST = {
