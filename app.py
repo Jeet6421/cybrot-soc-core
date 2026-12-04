@@ -364,7 +364,20 @@ def _commit_break_glass_audit(response):
 
 
 def now():
+    """The current UTC time as text, for the text columns that have not moved to timestamptz yet."""
     return datetime.now(timezone.utc).strftime(detect.FMT)
+
+
+def utc_now():
+    """The current time as an aware UTC datetime, for the timestamptz columns."""
+    return datetime.now(timezone.utc)
+
+
+def _text_time(value):
+    """A stored time in the form the API has always sent: 'YYYY-MM-DDTHH:MM:SS' in UTC with no zone. None stays None."""
+    if value is None or isinstance(value, str):
+        return value
+    return value.astimezone(timezone.utc).strftime(detect.FMT)
 
 
 def _fp_target():
@@ -550,6 +563,7 @@ def _assign_owner(c, tenant):
 
 def raise_alert(c, tenant, rule, sev, summary, key, event_ts, attack_id=None, source="builtin",
                 detail="", step=None, log_source_id=None, threat_category=None):
+    event_ts = detect.parse_ts(event_ts) if event_ts else None  # text from an event, or a datetime
     # A closed alert (verdict given) does not suppress a repeat: an attack after quick triage must alert again.
     dup = c.execute("SELECT 1 FROM alerts WHERE rule=%s AND tenant=%s AND dkey=%s AND event_ts>=%s "
                     "AND status <> 'closed'",
@@ -562,7 +576,7 @@ def raise_alert(c, tenant, rule, sev, summary, key, event_ts, attack_id=None, so
     # PR 18: a reportable alert starts the CERT-In 6-hour clock. The database sets detected_at and the deadline.
     cur = c.execute("INSERT INTO alerts(created,event_ts,tenant,rule,rule_version,severity,summary,dkey,owner,owner_user_id,step,attack_id,source,detail,log_source_id,threat_category,cert_in_reportable) "
                     "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
-                    (now(), event_ts, tenant, rule, detect.rule_version(rule), sev, summary, key, owner, owner_user_id,
+                    (utc_now(), event_ts, tenant, rule, detect.rule_version(rule), sev, summary, key, owner, owner_user_id,
                      step, attack_id, source, detail, log_source_id, category, hospital.cert_in_reportable(category, sev)))
     return cur.fetchone()["id"]
 
@@ -595,6 +609,9 @@ def _safe_alert(row):
     result["sla_target_minutes"], result["sla_breached"] = hospital.sla_status(
         row.get("severity"), row.get("created"), row.get("status"), row.get("verdict_at"),
         datetime.now(timezone.utc))
+    for key in ("created", "event_ts", "ack_at"):  # the API has always sent these as UTC text
+        if key in result:
+            result[key] = _text_time(result[key])
     return result
 
 
@@ -884,7 +901,7 @@ def approve_break_glass_grant(grant_id):
         c, action="break_glass.activate", resource_type="break_glass_grant",
         resource_id=approved["grant_id"], resource_classification="security_event",
         metadata={"scope": approved["scope"], "priority": "high"})
-    event_time = now()
+    event_time = utc_now()
     owner, owner_user_id = _assign_owner(c, approved["tenant_id"])
     alert = c.execute(
         "INSERT INTO alerts(created, event_ts, tenant, rule, rule_version, severity, summary, dkey, "
@@ -992,7 +1009,7 @@ def _insert_events(c, rows):
         params = []
         for eid, e in chunk:
             params.append(eid)
-            params.extend(e[k] for k in EVENT_FIELDS)
+            params.extend(detect.parse_ts(e[k]) if k == "ts" else e[k] for k in EVENT_FIELDS)
         sql = (f"INSERT INTO events(id, {', '.join(EVENT_COLUMNS)}) VALUES "
                + ", ".join([placeholders] * len(chunk))
                + " ON CONFLICT (tenant, (COALESCE(log_source_id, 0)), dedupe_key, occurred_at) DO NOTHING RETURNING id")
@@ -1176,7 +1193,8 @@ def list_events():
         query += " AND id < %s"
         params.append(before_id)
     rows = db().execute(query + " ORDER BY id DESC LIMIT %s", [*params, limit]).fetchall()
-    events = [{key: _redact_text(row[key]) if key in ("source", "type", "host", "data_classification") else row[key]
+    events = [{key: _redact_text(row[key]) if key in ("source", "type", "host", "data_classification")
+               else _text_time(row[key]) if key == "ts" else row[key]
                for key in row} for row in rows]
     _record_current_audit(
         db(), action="event.read", resource_type="event_batch", resource_id=None,
@@ -1585,7 +1603,7 @@ def data_flow():
     """Is data arriving, and is it usable? Last event time, accepted and rejected counts, and a readiness sample."""
     tenant = hospital_scope("hospital_admin")
     c = db()
-    since = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime(detect.FMT)
+    since = utc_now() - timedelta(hours=24)
     sources = c.execute(
         "SELECT ls.id, ls.name, ls.kind, ls.disabled_at IS NOT NULL AS disabled, "
         "ls.skew_last_seconds AS last_skew_seconds, ls.skew_checked_at AS skew_checked_at, "
@@ -1608,10 +1626,11 @@ def data_flow():
     limit = hospital.max_ntp_skew_seconds()
     for s_ in sources:
         # None until the source has sent an event: the check cannot say yet.
+        s_["last_seen_event_ts"] = _text_time(s_["last_seen_event_ts"])
         s_["ntp_threshold_seconds"] = limit
         s_["ntp_in_sync"] = None if s_["max_skew_seconds"] is None else s_["max_skew_seconds"] <= limit
     return jsonify(
-        last_seen_event_ts=last_seen,
+        last_seen_event_ts=_text_time(last_seen),
         accepted_24h=sum(s_["accepted_24h"] for s_ in sources),
         rejected_24h=rejected,
         sources=[dict(s_) for s_ in sources],
@@ -1920,7 +1939,7 @@ def ack(i):
     row = _alert_or_404(i)
     c = db()
     c.execute("UPDATE alerts SET status='ack', ack_at=%s, acknowledged_by=%s, acknowledged_at=now() "
-              "WHERE id=%s AND status='new'", (now(), actor["actor_id"], i))
+              "WHERE id=%s AND status='new'", (utc_now(), actor["actor_id"], i))
     _record_current_audit(
         c, action="alert.ack", resource_type="alert", resource_id=i,
         resource_classification="telemetry",
@@ -1943,7 +1962,7 @@ def verdict(i):
     c.execute("UPDATE alerts SET verdict=%s, status='closed', ack_at=COALESCE(ack_at,%s), "
               "acknowledged_by=COALESCE(acknowledged_by,%s), acknowledged_at=COALESCE(acknowledged_at,now()), "
               "verdict_by=%s, verdict_at=now(), resolution=COALESCE(NULLIF(%s,''), resolution) WHERE id=%s",
-              (v, now(), actor["actor_id"], actor["actor_id"], note, i))
+              (v, utc_now(), actor["actor_id"], actor["actor_id"], note, i))
     _record_current_audit(
         c, action="alert.verdict", resource_type="alert", resource_id=i,
         resource_classification="telemetry",
@@ -2099,7 +2118,7 @@ def handoff(i):
     c = db()
     c.execute("INSERT INTO handoffs(alert_id,at,from_owner,to_owner,note,tenant,from_user_id,to_user_id) "
               "VALUES(%s,%s,%s,%s,%s,%s,%s,%s)",
-              (i, now(), row["owner"], target, note, row["tenant"], actor["actor_id"], to_id))
+              (i, utc_now(), row["owner"], target, note, row["tenant"], actor["actor_id"], to_id))
     c.execute("UPDATE alerts SET owner=%s, owner_user_id=%s WHERE id=%s", (target, to_id, i))
     _record_current_audit(
         c, action="alert.handoff", resource_type="alert", resource_id=i,
@@ -2119,7 +2138,7 @@ def handoffs(i):
         db(), action="alert.handoffs.read", resource_type="alert", resource_id=i,
         resource_classification="telemetry", metadata={"record_count": len(rows)})
     commit()
-    return jsonify([dict(r) for r in rows])
+    return jsonify([{**dict(r), "at": _text_time(r["at"])} for r in rows])
 
 
 # The server-side allowlist (playbooks.py) is the single source of truth for what can be requested.
@@ -2314,10 +2333,10 @@ def _metrics(tenant=None):
     fp = one("SELECT COUNT(*) FROM alerts WHERE verdict='false_positive' AND {s}")
     planted = one("SELECT COUNT(DISTINCT attack_id) FROM events WHERE attack_id IS NOT NULL AND {s}")
     caught = one("SELECT COUNT(DISTINCT attack_id) FROM alerts WHERE attack_id IS NOT NULL AND {s}")
-    mtta = one("SELECT CAST(AVG(EXTRACT(EPOCH FROM (CAST(ack_at AS timestamp) - CAST(created AS timestamp)))) "
-               "AS DOUBLE PRECISION) FROM alerts WHERE ack_at IS NOT NULL AND {s}")
+    mtta = one("SELECT CAST(AVG(EXTRACT(EPOCH FROM (ack_at - created))) AS DOUBLE PRECISION) "
+               "FROM alerts WHERE ack_at IS NOT NULL AND {s}")
     weekly = []
-    for r in c.execute("SELECT to_char(CAST(created AS timestamp), 'IYYY-\"W\"IW') AS week, "
+    for r in c.execute("SELECT to_char(created AT TIME ZONE 'UTC', 'IYYY-\"W\"IW') AS week, "
                        "COUNT(*) FILTER (WHERE verdict IN ('true_positive_malicious', 'true_positive_benign')) AS tp, "
                        "COUNT(*) FILTER (WHERE verdict='false_positive') AS fp "
                        "FROM alerts WHERE verdict IN ('true_positive_malicious', 'true_positive_benign', 'false_positive') "

@@ -93,7 +93,7 @@ def _alert(world, tenant, hours_ago, reportable=True, severity="high", category=
     return _owner(
         world,
         "INSERT INTO alerts(created, tenant, rule, severity, summary, owner, step, status, threat_category, "
-        "cert_in_reportable, detected_at) VALUES (to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS'), "
+        "cert_in_reportable, detected_at) VALUES (now(), "
         "%s, 'TEST-CERTIN', %s, 'cert-in test alert', 'analyst1', 'test step', 'new', %s, %s, "
         "now() - (%s * interval '1 hour')) RETURNING id",
         (tenant, severity, category, reportable, hours_ago))[0][0]

@@ -102,7 +102,7 @@ def _utc(value):
 
 
 def sla_status(severity, created, status, verdict_at, now):
-    """(target minutes, breached) for one alert. Times are UTC 'YYYY-MM-DDTHH:MM:SS' strings or None.
+    """(target minutes, breached) for one alert. Times are UTC datetimes (timestamptz) or 'YYYY-MM-DDTHH:MM:SS' text, or None.
     An open alert is breached once now passes its deadline. A closed alert is breached when its verdict came after
     the deadline; a closed alert with no verdict time is not judged (None)."""
     target = SLA_MINUTES.get(severity)
