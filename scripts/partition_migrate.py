@@ -9,7 +9,7 @@ All steps run in one transaction. If any step fails, the transaction rolls back 
   1. Rename events, audit_events and their indexes and sequences to *_legacy.
   2. Apply db/schema.sql. This creates the partitioned tables with their policies, grants, triggers and indexes.
   3. Create the monthly partitions that cover the oldest copied row.
-  4. Copy every row. occurred_at for events is derived from ts; a time with no zone is read as UTC.
+  4. Copy every row. ts and occurred_at for events become TIMESTAMPTZ; a time with no zone is read as UTC.
      Copied events get dedupe_key 'legacy:<id>', so the new unique index cannot reject them.
   5. Check the row counts match, then move the id sequences past the copied ids.
 
@@ -97,7 +97,7 @@ def migrate(url, drop_legacy=False):
             if oldest is not None:
                 conn.execute("SELECT ensure_time_partitions(%s)", (oldest,))
             copy_rows(conn, "events", events_cols_legacy,
-                      {"occurred_at": TS_TO_TIMESTAMPTZ, "dedupe_key": "'legacy:' || id"})
+                      {"ts": TS_TO_TIMESTAMPTZ, "occurred_at": TS_TO_TIMESTAMPTZ, "dedupe_key": "'legacy:' || id"})
             report["events"] = (count(conn, "events_legacy"), count(conn, "events"))
             max_id = conn.execute("SELECT max(id) FROM events").fetchone()[0]
             if max_id is not None:

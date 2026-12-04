@@ -1,7 +1,7 @@
 """Detection rules. Each rule looks at the new event + recent history in the database
 and returns (rule, severity, summary, dedupe_key) or None."""
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 FMT = "%Y-%m-%dT%H:%M:%S"
 SUSPICIOUS = ["mimikatz", "certutil -urlcache", "nc -e", "vssadmin delete shadows"]
@@ -82,8 +82,16 @@ def wazuh_detail(a):
     return (detail or str(a.get("full_log") or ""))[:500]
 
 
+def parse_ts(value):
+    """An event or alert time as an aware UTC datetime. Takes a datetime, or the canonical 'YYYY-MM-DDTHH:MM:SS'
+    text, which has no zone and is UTC. Windows are counted with these datetimes, never with text."""
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    return datetime.strptime(value, FMT).replace(tzinfo=timezone.utc)
+
+
 def _ago(ts, minutes):
-    return (datetime.strptime(ts, FMT) - timedelta(minutes=minutes)).strftime(FMT)
+    return parse_ts(ts) - timedelta(minutes=minutes)
 
 
 NO_BOUND = 2 ** 63 - 1  # the largest BIGINT: "count every stored event"
@@ -92,7 +100,8 @@ NO_BOUND = 2 ** 63 - 1  # the largest BIGINT: "count every stored event"
 def evaluate(db, ev, max_id=NO_BOUND):
     """Rules for one stored event. The window counts only events with id <= max_id, so a batch that was inserted
     up front is judged exactly as if its events had been stored one by one, in order."""
-    t, ts, tenant = ev["type"], ev["ts"], ev["tenant"]
+    t, tenant = ev["type"], ev["tenant"]
+    ts = parse_ts(ev["ts"])
     if t == "auth_fail":
         n = db.execute("SELECT COUNT(*) FROM events WHERE tenant=%s AND ip=%s AND type='auth_fail' AND ts>=%s AND ts<=%s "
                        "AND id<=%s", (tenant, ev["ip"], _ago(ts, 5), ts, max_id)).fetchone()[0]
@@ -108,9 +117,8 @@ def evaluate(db, ev, max_id=NO_BOUND):
                        "AND ts>=%s AND ts<=%s AND id<=%s", (tenant, ev["user"], _ago(ts, 10), ts, max_id)).fetchone()[0]
         if n >= 15:
             return ("BULK_RECORD_ACCESS", "high", f"{ev['user']} opened {n} patient records in 10 min", ev["user"])
-        hour = int(ts[11:13])
-        if any(hour in r for r in OFFHOURS):
-            return ("OFFHOURS_ACCESS", "low", f"{ev['user']} accessed a record at {ts[11:16]}", ev["user"])
+        if any(ts.hour in r for r in OFFHOURS):
+            return ("OFFHOURS_ACCESS", "low", f"{ev['user']} accessed a record at {ts:%H:%M}", ev["user"])
     elif t == "process_start":
         raw = ev.get("detail") or ""
         cmd = raw.lower()
@@ -119,7 +127,6 @@ def evaluate(db, ev, max_id=NO_BOUND):
 
     tenant = ev["tenant"]
     host = ev.get("host") or ev.get("ip") or ev.get("user") or "unknown"
-    ts = ev["ts"]
 
     # Rapid file changes are a ransomware signal only when the source reports distinct paths.
     if t in FILE_ACTIVITY_TYPES and ev.get("host") and ev.get("detail"):

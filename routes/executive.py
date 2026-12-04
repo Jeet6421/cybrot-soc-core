@@ -209,7 +209,7 @@ def _alert_times(soc, tenant, since, now):
     """SLA outcomes and detect/respond times for alerts created in the period."""
     rows = soc.db().execute(
         "SELECT severity, created, event_ts, status, verdict_at FROM alerts "
-        "WHERE tenant = %s AND created >= %s", (tenant, since.strftime(TS_FORMAT))).fetchall()
+        "WHERE tenant = %s AND created >= %s", (tenant, since)).fetchall()
     judged, unjudged, mttd, mttr = [], 0, [], []
     for r in rows:
         try:

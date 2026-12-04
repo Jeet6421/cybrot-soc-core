@@ -159,7 +159,7 @@ BEGIN
   END IF;
 END $grant_scope_constraint$;
 
-CREATE TABLE IF NOT EXISTS events(id BIGSERIAL, ts TEXT, tenant TEXT, source TEXT, type TEXT,
+CREATE TABLE IF NOT EXISTS events(id BIGSERIAL, ts TIMESTAMPTZ, tenant TEXT, source TEXT, type TEXT,
   "user" TEXT, host TEXT, ip TEXT, patient TEXT, detail TEXT, attack_id TEXT,
   destination TEXT, data_classification TEXT, destination_approved BOOLEAN,
   src_zone TEXT, dst_zone TEXT, boundary_violation BOOLEAN, approved_change BOOLEAN,
@@ -182,9 +182,9 @@ ALTER TABLE events ADD COLUMN IF NOT EXISTS dst_zone TEXT;
 ALTER TABLE events ADD COLUMN IF NOT EXISTS boundary_violation BOOLEAN;
 ALTER TABLE events ADD COLUMN IF NOT EXISTS approved_change BOOLEAN;
 
-CREATE TABLE IF NOT EXISTS alerts(id BIGSERIAL PRIMARY KEY, created TEXT, event_ts TEXT, tenant TEXT, rule TEXT,
+CREATE TABLE IF NOT EXISTS alerts(id BIGSERIAL PRIMARY KEY, created TIMESTAMPTZ, event_ts TIMESTAMPTZ, tenant TEXT, rule TEXT,
   rule_version TEXT, severity TEXT, summary TEXT, dkey TEXT, owner TEXT, step TEXT, status TEXT DEFAULT 'new',
-  ack_at TEXT, verdict TEXT, attack_id TEXT, source TEXT DEFAULT 'builtin', detail TEXT);
+  ack_at TIMESTAMPTZ, verdict TEXT, attack_id TEXT, source TEXT DEFAULT 'builtin', detail TEXT);
 ALTER TABLE alerts ADD COLUMN IF NOT EXISTS detail TEXT;
 ALTER TABLE alerts ADD COLUMN IF NOT EXISTS resolution TEXT;
 ALTER TABLE alerts ADD COLUMN IF NOT EXISTS rule_version TEXT;
@@ -234,11 +234,35 @@ BEGIN
   END IF;
 END $verdict_check$;
 
-CREATE TABLE IF NOT EXISTS handoffs(id BIGSERIAL PRIMARY KEY, alert_id BIGINT, at TEXT, from_owner TEXT,
+CREATE TABLE IF NOT EXISTS handoffs(id BIGSERIAL PRIMARY KEY, alert_id BIGINT, at TIMESTAMPTZ, from_owner TEXT,
   to_owner TEXT, note TEXT);
 ALTER TABLE handoffs ADD COLUMN IF NOT EXISTS tenant TEXT;
 CREATE INDEX IF NOT EXISTS ho_idx ON handoffs(alert_id);
 CREATE INDEX IF NOT EXISTS handoffs_tenant_alert_id_idx ON handoffs(tenant, alert_id, id);
+
+-- PR L: event, alert and handoff times are TIMESTAMPTZ. A database created before this holds them as UTC text
+-- ('YYYY-MM-DDTHH:MM:SS', or with a zone). Each such column is converted once, in place. Text with no zone is read as
+-- UTC, the same rule as scripts/partition_migrate.py. A column already converted is skipped, so this block is a no-op
+-- on every later run. A value that cannot be read as a time stops the migration with an error; nothing is guessed.
+DO $timestamptz$
+DECLARE
+  target record;
+BEGIN
+  FOR target IN SELECT * FROM (VALUES ('events', 'ts'), ('alerts', 'created'), ('alerts', 'event_ts'),
+                                      ('alerts', 'ack_at'), ('handoffs', 'at')) AS t(table_name, column_name)
+  LOOP
+    IF EXISTS (SELECT 1 FROM information_schema.columns c
+               WHERE c.table_schema = current_schema() AND c.table_name = target.table_name
+                 AND c.column_name = target.column_name AND c.data_type = 'text') THEN
+      EXECUTE format(
+        'ALTER TABLE %I ALTER COLUMN %I TYPE TIMESTAMPTZ USING CASE WHEN %I ~ %L THEN %I::timestamptz '
+        'ELSE %I::timestamp AT TIME ZONE ''UTC'' END',
+        target.table_name, target.column_name, target.column_name, '(Z|[+-][0-9]{2}:?[0-9]{2})$',
+        target.column_name, target.column_name);
+    END IF;
+  END LOOP;
+END
+$timestamptz$;
 
 -- Response approvals record a human approval decision. They never execute an action themselves.
 CREATE TABLE IF NOT EXISTS response_approvals(
