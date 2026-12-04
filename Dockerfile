@@ -1,7 +1,9 @@
 FROM python:3.12.16-slim
 WORKDIR /app
 # Read-only root filesystems are used at runtime, so do not write .pyc files into the image or the mounts.
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+# The runtime user has no home directory (--no-create-home) and the root filesystem is read-only. HOME=/tmp points tools
+# such as gunicorn at the writable /tmp tmpfs instead of /home/soc, which they otherwise try to create.
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
