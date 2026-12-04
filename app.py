@@ -9,11 +9,12 @@ The tenant always comes from the caller's identity. A tenant_id in the query can
 anything else is refused with 403 before a query runs. PostgreSQL row-level security enforces the same rule
 underneath: every transaction carries the identity in transaction-local settings (see db/schema.sql).
 """
-import hashlib, ipaddress, json, os, re, secrets, sys, uuid
+import atexit, hashlib, ipaddress, json, os, re, secrets, sys, threading, uuid
 import playbooks
 from datetime import datetime, timedelta, timezone
 
 import psycopg
+from psycopg_pool import ConnectionPool
 from flask import Flask, g, request, jsonify, send_from_directory
 from werkzeug.exceptions import BadRequest
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -279,10 +280,48 @@ def _bind(conn, tenant, role, actor_id):
                  (tenant_value, actor_value, role_value, tenant_value, role_value, actor_value))
 
 
+DB_POOL_MAX = int(os.environ.get("DB_POOL_MAX", "10"))  # connections per process (each Gunicorn worker has its own pool)
+DB_POOL_TIMEOUT = 10.0  # seconds a request waits for a free connection before it fails
+_pool = None
+_pool_lock = threading.Lock()
+
+
+def _get_pool():
+    """The process's pool, opened on first use. Nothing connects at import time, and a forked worker never
+    inherits a pool from its parent: each process creates its own."""
+    global _pool
+    if _pool is None:
+        with _pool_lock:
+            if _pool is None:
+                url = os.environ.get("DATABASE_URL", "")
+                if not url:
+                    raise RuntimeError("DATABASE_URL is required (the soc_app runtime connection string)")
+                # check: a connection the server dropped (after a database restart, say) is replaced before a request uses it.
+                pool = ConnectionPool(url, min_size=1, max_size=DB_POOL_MAX, timeout=DB_POOL_TIMEOUT, open=False,
+                                      check=ConnectionPool.check_connection, kwargs={"row_factory": _row_factory})
+                pool.open()
+                _pool = pool
+    return _pool
+
+
+def _close_pool():
+    """Close the pool and its connections. Safe to call more than once; runs at interpreter exit."""
+    global _pool
+    with _pool_lock:
+        pool, _pool = _pool, None
+    if pool is not None:
+        pool.close()
+
+
+atexit.register(_close_pool)
+
+
 def db():
-    """One connection per request, closed when the request ends (see _close_db)."""
+    """One pooled connection per request, returned when the request ends (see _close_db). The identity is bound
+    again on every checkout, because the settings last only for the transaction they were set in."""
     if "db" not in g:
-        g.db = connect()
+        g.db_pool = _get_pool()
+        g.db = g.db_pool.getconn()
         ctx = g.get("ctx")
         if ctx:
             _bind(g.db, ctx["tenant"], ctx["role"], ctx["actor_id"])
@@ -305,8 +344,14 @@ def commit():
 @app.teardown_appcontext
 def _close_db(exc):
     c = g.pop("db", None)
+    pool = g.pop("db_pool", None)
     if c is not None:
-        c.close()
+        # Roll back anything uncommitted, which also clears this request's identity, before the connection
+        # goes back to the pool for the next request.
+        try:
+            c.rollback()
+        finally:
+            pool.putconn(c)  # the pool discards a broken connection itself, so the slot is never lost
 
 
 @app.after_request
@@ -930,11 +975,41 @@ def _alert_or_404(i):
 
 # ---- Events ingest ------------------------------------------------------------------------------
 
+EVENT_COLUMNS = ("ts", "tenant", "source", "type", '"user"', "host", "ip", "patient", "detail", "attack_id",
+                 "destination", "data_classification", "destination_approved", "src_zone", "dst_zone",
+                 "boundary_violation", "approved_change", "log_source_id", "occurred_at", "dedupe_key")
+EVENT_FIELDS = tuple(c.strip('"') for c in EVENT_COLUMNS)  # the event dict keys, in column order
+INSERT_CHUNK = 500  # rows per INSERT: 21 parameters each, far below the driver's 65535-parameter limit
+
+
+def _insert_events(c, rows):
+    """Insert (id, event) pairs in chunks of multi-row INSERTs. An event identical to one already stored, or to an
+    earlier row of the same batch, is skipped by the unique index. Returns the ids that were stored."""
+    stored_ids = set()
+    placeholders = "(" + ", ".join(["%s"] * (len(EVENT_FIELDS) + 1)) + ")"
+    for start in range(0, len(rows), INSERT_CHUNK):
+        chunk = rows[start:start + INSERT_CHUNK]
+        params = []
+        for eid, e in chunk:
+            params.append(eid)
+            params.extend(e[k] for k in EVENT_FIELDS)
+        sql = (f"INSERT INTO events(id, {', '.join(EVENT_COLUMNS)}) VALUES "
+               + ", ".join([placeholders] * len(chunk))
+               + " ON CONFLICT (tenant, (COALESCE(log_source_id, 0)), dedupe_key, occurred_at) DO NOTHING RETURNING id")
+        stored_ids.update(row[0] for row in c.execute(sql, params).fetchall())
+    return stored_ids
+
+
 def _store_events(c, evs):
     """Store new events, skip identical ones, and run the detection rules on what was stored.
-    Returns (alert ids, stored count, duplicate count). The caller commits."""
+    Returns (alert ids, stored count, duplicate count). The caller commits.
+
+    The events are written in batches, but judged one at a time in batch order: each event's ID comes from one
+    sequence reservation, and detection counts only events with an ID up to its own. So an event sees the same
+    history it would have seen if it had been stored alone, including events with the same timestamp."""
     made_ids, stored, duplicates = [], 0, 0
-    for e in sorted(evs, key=lambda x: x["ts"]):
+    evs = sorted(evs, key=lambda x: x["ts"])
+    for e in evs:
         e.setdefault("occurred_at", _occurred_at(e["ts"]))
         e.setdefault("dedupe_key", _dedupe_key(e))
         e.setdefault("attack_id", None)
@@ -943,19 +1018,19 @@ def _store_events(c, evs):
         for k in ("destination", "data_classification", "destination_approved", "src_zone", "dst_zone",
                   "boundary_violation", "approved_change", "log_source_id"):
             e.setdefault(k, None)
-        row = c.execute('INSERT INTO events(ts,tenant,source,type,"user",host,ip,patient,detail,attack_id, '
-                        'destination,data_classification,destination_approved,src_zone,dst_zone,boundary_violation,approved_change,log_source_id,'
-                        'occurred_at,dedupe_key) '
-                        "VALUES(%(ts)s,%(tenant)s,%(source)s,%(type)s,%(user)s,%(host)s,%(ip)s,%(patient)s,%(detail)s,%(attack_id)s, "
-                        "%(destination)s,%(data_classification)s,%(destination_approved)s,%(src_zone)s,%(dst_zone)s,%(boundary_violation)s,%(approved_change)s,%(log_source_id)s,"
-                        "%(occurred_at)s,%(dedupe_key)s) "
-                        "ON CONFLICT (tenant, (COALESCE(log_source_id, 0)), dedupe_key, occurred_at) DO NOTHING RETURNING id",
-                        e).fetchone()
-        if row is None:
+    if not evs:
+        return made_ids, stored, duplicates
+    # One reservation for the whole batch. Sorting the ids keeps them in batch order, whatever order the
+    # sequence hands them out in.
+    ids = sorted(row[0] for row in c.execute("SELECT nextval('events_id_seq') FROM generate_series(1, %s)",
+                                             (len(evs),)).fetchall())
+    stored_ids = _insert_events(c, list(zip(ids, evs)))
+    for eid, e in zip(ids, evs):
+        if eid not in stored_ids:
             duplicates += 1  # the same event was already stored: no second row and no second alert
             continue
         stored += 1
-        hit = detect.evaluate(c, e)
+        hit = detect.evaluate(c, e, max_id=eid)
         if hit:
             i = raise_alert(c, e["tenant"], *hit[:3], hit[3], e["ts"], e.get("attack_id"),
                             source="suricata" if e.get("type") == "suricata_alert" else "builtin",
