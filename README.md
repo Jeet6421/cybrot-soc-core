@@ -63,7 +63,6 @@ Wazuh and other senders: point them at `https://<host>/api/ingest/wazuh` (or `/a
 | `SOC_SESSION_HOURS` | `8` | How long a sign-in lasts |
 | `LAB_DATABASE_URL` | empty | Owner URL for the lab-only endpoints. Empty = `/api/demo`, `/api/autolabel`, `/api/reset` return 503. **Lab VM only.** |
 | `LAB_ENDPOINTS` | `0` | `1` enables `/api/demo`, `/api/autolabel`, `/api/reset` for lab and local demos only. With `0` they return 404 |
-| `ANALYSTS` | `analyst1,analyst2,analyst3` | Owner names for alerts, assigned round-robin per hospital, and the names handoffs can use |
 | `FP_TARGET` | not set | The false-positive ceiling the team agrees, as a fraction (e.g. `0.10`). Until set, the Review gate is `not_measured`. See [Detection quality](#detection-quality-fp_target). |
 | `MIN_LABEL_COVERAGE` | `0.80` | A rule and log source group is judged against `FP_TARGET` only when at least this share of its alerts carry a decisive verdict |
 | `MIN_LABELED_SAMPLE` | `30` | ...and only when it has at least this many decisive verdicts |
@@ -428,7 +427,7 @@ The report holds counts, percentages and times only.
 - The design document `docs/MULTITENANT.md` is referenced in older sections but is not in this repository. Its role names (Platform admin, Hospital admin, SOC analyst, Viewer) differ from the roles above, which are the ones in the code.
 - Response approvals record an allowlisted action request and an independent `hospital_admin` or `l2` decision. They do not execute isolation, account-disabling or IP-blocking actions.
 - The database lets `l1` update alerts (acknowledge, hand off). Only the API stops `l1` from giving a verdict. Column-level rules would move this into the database.
-- Alert owners are still names from `ANALYSTS`. Handoffs record the user ids of both analysts, but the owner field is not yet linked to a user account.
+- New alerts, including the alert raised when break-glass access is approved, are owned round-robin by the hospital's active analysts. The owner name and the owner's user id are both stored. A hospital with no active analyst yet gets owner `unassigned`, which a handoff can change. Alerts raised before this change keep their old owner name and have no user id.
 - Lab endpoints use the owner role through `LAB_DATABASE_URL`, so the lab VM holds the owner URL. Never set it with real data.
 - MFA, login rate limits and lockout were added in PR 14 (see below).
 
