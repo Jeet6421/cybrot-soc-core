@@ -227,7 +227,7 @@ trend (test plan step 4) can be tracked.
 |---|---|---|
 | `FAILED_LOGIN_BURST` | high | 5 or more failed logins from one IP within 5 minutes |
 | `BULK_RECORD_ACCESS` | high | One user opens 15 or more patient records within 10 minutes |
-| `OFFHOURS_ACCESS` | low | Record access between 22:00 and 05:59 (intentionally noisy, for the FP-rate test) |
+| `OFFHOURS_ACCESS` | low | Record access between 22:00 and 05:59 on the hospital's own clock (`time_zone`, default UTC; intentionally noisy, for the FP-rate test) |
 | `SUSPICIOUS_PROCESS` | critical | A process command line contains `mimikatz`, `certutil -urlcache`, `nc -e`, or `vssadmin delete shadows`, or passes a base64 payload with `-e`, `-ec`, `-enc` or `-EncodedCommand` |
 | `HC-END-001` | critical | 50 distinct file paths are renamed, modified, or deleted on one host within 5 minutes |
 | `HC-END-004` | high | A normalized endpoint event reports security-agent or EDR tampering outside an approved change |
@@ -344,6 +344,7 @@ Events and Wazuh alerts sent with a key are stored under that key's hospital and
 | `GET /api/detection-quality` | hospital roles; vendor with break-glass | Per (rule, log source) label coverage, observed and bounded false-positive rates, tuning eligibility |
 | `GET /api/soc-visibility` | hospital roles; vendor with break-glass | Asset monitoring and EDR coverage, unknown or unmanaged assets, refused requests |
 | `GET/POST /api/users`, `PATCH /api/users/<id>`, `POST /api/users/<id>/disable` | `hospital_admin` | Users of one hospital; role changes and disablement revoke existing sessions |
+| `GET/PUT /api/detection-settings` | `hospital_admin` | The hospital's IANA `time_zone` (off-hours are read on its clock) and bounded thresholds for `OFFHOURS_ACCESS`, `HC-END-001` and `HC-OPS-002`. Fields left out keep their value; each change is audited |
 | `GET/POST /api/log-sources`, `POST /api/log-sources/<id>/disable` | read: hospital roles; write: `hospital_admin` | Log sources |
 | `GET/POST /api/credentials`, `POST /api/credentials/<id>/revoke` | `hospital_admin` | Ingest keys |
 | `GET/POST /api/tenants` | `vendor_admin` | Hospitals |

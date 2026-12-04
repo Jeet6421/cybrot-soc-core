@@ -6,6 +6,7 @@ import ipaddress
 import os
 import re
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 # change_management is the only source whose approved_change is trusted (see app._stamp_events). Its connector must
 # read the hospital's change system of record, not the sender's own claim.
@@ -41,6 +42,41 @@ def silence_after_minutes(kind, override=None):
 
 def silence_severity(kind):
     return SILENCE_SEVERITY.get(kind, "medium")
+
+
+# Per-hospital detection settings (PR M). The defaults are the pilot values in detect.py, and time_zone is UTC, which is
+# what the rules used before this change. So a hospital that changes nothing sees the same alerts as before. The bounds
+# let a hospital tune a rule without switching it off or making it blind: a threshold can move only within its range.
+DETECTION_DEFAULTS = {"time_zone": "UTC", "offhours_start_hour": 22, "offhours_end_hour": 6,
+                      "hc_end_001_file_threshold": 50, "hc_end_001_window_minutes": 5,
+                      "hc_ops_002_failure_threshold": 3, "hc_ops_002_window_minutes": 1440}
+DETECTION_BOUNDS = {
+    "offhours_start_hour": (0, 23), "offhours_end_hour": (0, 23),
+    "hc_end_001_file_threshold": (10, 1000), "hc_end_001_window_minutes": (1, 60),
+    "hc_ops_002_failure_threshold": (2, 20), "hc_ops_002_window_minutes": (60, 2880),
+}
+# An IANA name such as Asia/Kolkata or America/Port-au-Prince. The check below is what stops a path or a blank.
+_ZONE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*")
+
+
+def validate_detection_settings(values):
+    """Check a complete set of detection settings and return it cleaned. Raises ValueError with the reason."""
+    zone = values.get("time_zone")
+    if not isinstance(zone, str) or len(zone) > 64 or not _ZONE_NAME.fullmatch(zone):
+        raise ValueError("time_zone must be an IANA time zone name such as Asia/Kolkata")
+    try:
+        ZoneInfo(zone)
+    except (KeyError, ValueError):  # zoneinfo raises KeyError for a name it does not have
+        raise ValueError("time_zone must be an IANA time zone name such as Asia/Kolkata")
+    clean = {"time_zone": zone}
+    for key, (low, high) in DETECTION_BOUNDS.items():
+        value = values.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise ValueError(f"{key} must be a whole number from {low} to {high}")
+        clean[key] = value
+    if clean["offhours_start_hour"] == clean["offhours_end_hour"]:
+        raise ValueError("offhours_start_hour and offhours_end_hour must be different")
+    return clean
 
 # The rules whose meaning is fixed. Wazuh and Suricata alerts have no fixed mapping, so their text decides.
 RULE_CATEGORY = {

@@ -64,6 +64,8 @@ ROUTE_ROLES = {
     ("GET", "/api/me"): {"session"},
     ("GET", "/api/settings"): {"hospital_admin"},
     ("PUT", "/api/settings"): {"hospital_admin"},
+    ("GET", "/api/detection-settings"): {"hospital_admin"},
+    ("PUT", "/api/detection-settings"): {"hospital_admin"},
     ("GET", "/api/alerts"): set(HOSPITAL_READ) | {"vendor_admin"},
     ("GET", "/api/alerts/<int:i>"): set(HOSPITAL_READ) | {"vendor_admin"},
     ("POST", "/api/alerts/<int:i>/ack"): {"hospital_admin", "l1", "l2"},
@@ -1042,12 +1044,15 @@ def _store_events(c, evs):
     ids = sorted(row[0] for row in c.execute("SELECT nextval('events_id_seq') FROM generate_series(1, %s)",
                                              (len(evs),)).fetchall())
     stored_ids = _insert_events(c, list(zip(ids, evs)))
+    settings_by_tenant = {}  # one read of the hospital's settings per batch, not per event
     for eid, e in zip(ids, evs):
         if eid not in stored_ids:
             duplicates += 1  # the same event was already stored: no second row and no second alert
             continue
         stored += 1
-        hit = detect.evaluate(c, e, max_id=eid)
+        if e["tenant"] not in settings_by_tenant:
+            settings_by_tenant[e["tenant"]] = _detection_settings(c, e["tenant"])
+        hit = detect.evaluate(c, e, max_id=eid, settings=settings_by_tenant[e["tenant"]])
         if hit:
             i = raise_alert(c, e["tenant"], *hit[:3], hit[3], e["ts"], e.get("attack_id"),
                             source="suricata" if e.get("type") == "suricata_alert" else "builtin",
@@ -1091,6 +1096,19 @@ def _stamp_events(evs, ident, now_utc, suricata=False, trusted_change=False):
         e["ts"] = occurred.strftime(detect.FMT)
         drifts.append(abs((now_utc - occurred).total_seconds()))
     return drifts
+
+
+DETECTION_COLUMNS = ("time_zone", "offhours_start_hour", "offhours_end_hour", "hc_end_001_file_threshold",
+                     "hc_end_001_window_minutes", "hc_ops_002_failure_threshold", "hc_ops_002_window_minutes")
+
+
+def _detection_settings(c, tenant):
+    """A hospital's detection settings, read as the identity that is bound. A hospital's own tenant row is always
+    readable by its ingest identity, so a missing row is a fault: raise, rather than judge events by the defaults."""
+    row = c.execute(f"SELECT {', '.join(DETECTION_COLUMNS)} FROM tenants WHERE id=%s", (tenant,)).fetchone()
+    if row is None:
+        raise RuntimeError(f"no detection settings for tenant {tenant}")
+    return detect.Settings(**dict(row))
 
 
 def _record_skew(c, log_source_id, drifts):
@@ -1898,6 +1916,42 @@ def update_hospital_settings():
     audit("tenant.settings.update", f"name={name}")
     commit()
     return jsonify(tenant=row["id"], name=row["name"])
+
+
+@app.get("/api/detection-settings")
+def get_detection_settings():
+    tenant = hospital_scope("hospital_admin")
+    row = db().execute(f"SELECT {', '.join(DETECTION_COLUMNS)} FROM tenants WHERE id=%s", (tenant,)).fetchone()
+    if not row:
+        raise Refuse(404, "hospital not found")
+    return jsonify(settings=dict(row), bounds={k: list(v) for k, v in hospital.DETECTION_BOUNDS.items()})
+
+
+@app.put("/api/detection-settings")
+def update_detection_settings():
+    """A hospital tunes its own local clock and rule thresholds. Each value is checked against its bounds here and again
+    by the database. Fields left out keep their current value. Every change is audited."""
+    tenant = hospital_scope("hospital_admin")
+    body = _body(required=True)
+    unknown = sorted(set(body) - set(DETECTION_COLUMNS))
+    if unknown:
+        raise Refuse(400, "unknown detection setting: " + ", ".join(unknown))
+    c = db()
+    row = c.execute(f"SELECT {', '.join(DETECTION_COLUMNS)} FROM tenants WHERE id=%s", (tenant,)).fetchone()
+    if not row:
+        raise Refuse(404, "hospital not found")
+    merged = dict(row)
+    merged.update(body)
+    try:
+        clean = hospital.validate_detection_settings(merged)
+    except ValueError as e:
+        raise Refuse(400, str(e))
+    assignments = ", ".join(f"{k}=%s" for k in DETECTION_COLUMNS)
+    updated = c.execute(f"UPDATE tenants SET {assignments} WHERE id=%s RETURNING {', '.join(DETECTION_COLUMNS)}",
+                        [clean[k] for k in DETECTION_COLUMNS] + [tenant]).fetchone()
+    audit("tenant.detection.update", ", ".join(f"{k}={clean[k]}" for k in DETECTION_COLUMNS))
+    commit()
+    return jsonify(settings=dict(updated))
 
 
 # ---- Triage --------------------------------------------------------------------------------------
