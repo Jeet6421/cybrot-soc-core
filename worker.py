@@ -13,11 +13,13 @@ import random
 import socket
 import time
 import uuid
+from datetime import timedelta
 
 import psycopg
 from psycopg.types.json import Jsonb
 
 import app as soc
+import hospital
 import partitions
 
 LEASE_SECONDS = int(os.environ.get("WORKER_LEASE_SECONDS", "120"))
@@ -33,6 +35,11 @@ HEARTBEAT_MAX_AGE_SECONDS = 900  # longer than one Ansible job's default 600 s t
 # The last storage check's status (ok, warning, critical or unknown), written each maintenance pass. The healthcheck
 # reads it, so a missing partition makes the container unhealthy and shows in `docker compose ps`.
 READINESS_FILE = os.environ.get("WORKER_READINESS_FILE", "/tmp/partition-readiness")
+# How often the silent-source check runs (PR I). A quiet source is reported at most this long after it passes its threshold.
+SILENCE_CHECK_SECONDS = float(os.environ.get("SILENT_SOURCE_CHECK_SECONDS", "300"))
+SILENT_RULE = "SILENT_LOG_SOURCE"
+SILENT_STEP = ("Check that the source and its connector are running and that the hospital is still sending. Restore "
+               "the feed, or record why it is paused, then close this alert.")
 
 
 class Retryable(Exception):
@@ -105,6 +112,42 @@ def maintain_storage(conn):
     return created, [(row[0], row[1]) for row in dropped]
 
 
+def check_silent_sources(now=None, connect=None):
+    """Raise a SILENT_LOG_SOURCE alert for each active source that has gone quiet past its threshold (PR I).
+
+    A source that has never reported is not checked, and a disabled one is not either. While a source's earlier alert is
+    still open it gets no second one. Once that alert is closed, a source that is still quiet gets a new one. Each alert
+    is written under its hospital's own ingest identity, so row-level security applies to it. Returns the ids raised."""
+    now = now or soc.utc_now()
+    connect = connect or soc.connect
+    with connect() as conn:
+        sources = conn.execute("SELECT * FROM silent_log_sources()").fetchall()
+    raised = []
+    for src in sources:
+        minutes = hospital.silence_after_minutes(src["source_kind"], src["source_silence_minutes"])
+        quiet = now - src["source_last_reported"]
+        if minutes is None or quiet <= timedelta(minutes=minutes):
+            continue
+        sid, tenant = src["source_id"], src["source_tenant"]
+        with connect() as conn:
+            soc._bind(conn, tenant, "ingest", None)
+            open_alert = conn.execute(
+                "SELECT 1 FROM alerts WHERE tenant=%s AND rule=%s AND log_source_id=%s AND status <> 'closed'",
+                (tenant, SILENT_RULE, sid)).fetchone()
+            if open_alert:
+                continue
+            alert_id = soc.raise_alert(
+                conn, tenant, SILENT_RULE, hospital.silence_severity(src["source_kind"]),
+                f"{src['source_name']} has sent no events for {int(quiet.total_seconds() // 60)} minutes "
+                f"(threshold {minutes})",
+                f"silent-source:{sid}", now,
+                detail=f"last report {src['source_last_reported']:%Y-%m-%d %H:%M} UTC",
+                step=SILENT_STEP, log_source_id=sid)
+        if alert_id:
+            raised.append(alert_id)
+    return raised
+
+
 def heartbeat():
     """Record that the loop is still turning. Writing it must never stop the worker."""
     try:
@@ -142,8 +185,17 @@ def main():
     worker_id = f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
     print(f"worker {worker_id} started", flush=True)
     next_maintenance = 0.0
+    next_silence_check = 0.0
     while True:
         heartbeat()
+        if time.monotonic() >= next_silence_check:
+            try:
+                for alert_id in check_silent_sources():
+                    print(f"silent log source: alert {alert_id} raised", flush=True)
+                next_silence_check = time.monotonic() + SILENCE_CHECK_SECONDS
+            except Exception as e:  # a failed check must never stop the worker; retry in five minutes
+                print(f"silent-source check failed: {type(e).__name__}; retrying in 300 seconds", flush=True)
+                next_silence_check = time.monotonic() + 300
         if time.monotonic() >= next_maintenance:
             try:
                 with soc.connect() as conn:
