@@ -9,6 +9,18 @@ const CRIT=["low","medium","high","critical"];
 const KINDS=["wazuh","suricata_ids","ehr_his_audit","ad_iam","firewall_syslog","edr","custom"];
 const VERDICTS=[["true_positive_malicious","Real attack"],["true_positive_benign","Accurate, but allowed or expected"],["false_positive","False positive"],["inconclusive","Inconclusive"]];
 const RESPONSE={isolate_host:"host",disable_account:"account",block_ip:"ip address",revoke_sessions:"account",medical_device_block_egress:"host",collect_triage_snapshot:"host"};
+// action -> true when this site has configured its approved module (GET /api/response-actions). Filled on first refresh.
+let ACTION_STATE={};
+const actionLabel=k=>k+(ACTION_STATE[k]===false?" (not configured)":"");
+async function loadResponseActions(){
+  const r=await get("/api/response-actions");
+  if(r.ok)ACTION_STATE=Object.fromEntries(r.data.map(a=>[a.action,a.configured]));
+}
+function labelResponseActions(){
+  const sel=$("#resp-action");if(!sel)return;
+  [...sel.options].forEach(o=>{o.textContent=actionLabel(o.value)});
+  syncTargetHint();
+}
 
 let TOKEN="", ME=null, TIMER=null, ACTIVE="", SEL=null, ALERTS={}, ANALYSTS=[], SLA={overdue:[],due_soon:[]}, AUDIT_CURSOR=null;
 
@@ -191,6 +203,7 @@ function mountTriage(){
 }
 
 async function refreshTriage(){
+  if(!Object.keys(ACTION_STATE).length)loadResponseActions().then(labelResponseActions);
   const st=$("#st")?.value||"";
   const q=st?"?status="+encodeURIComponent(st):"";
   const [m,g,al,sla]=await Promise.all([get("/api/metrics"),get("/api/exit-criteria"),get("/api/alerts"+q),get("/api/cert-in/sla")]);
@@ -208,7 +221,7 @@ async function refreshTriage(){
   const canAck=["l1","l2","hospital_admin"].includes(ME.role),canVerdict=["hospital_admin","l2"].includes(ME.role);
   $("#tri-alerts").innerHTML=list.length?list.map(a=>`<tr>
     <td>${esc(a.id)}</td><td class="sev ${esc(a.severity)}">${esc(a.severity)}</td><td>${esc(a.rule)}</td>
-    <td>${esc(a.summary)}${a.resolution?`<br><small>Note: ${esc(a.resolution)}</small>`:""}${a.last_handoff?`<br><small>Handoff: ${esc(a.last_handoff)}</small>`:""}</td>
+    <td>${esc(a.summary)}${a.last_handoff?`<br><small>Handoff: ${esc(a.last_handoff)}</small>`:""}</td>
     <td>${esc(a.owner)}</td><td>${esc(a.status)}</td><td>${esc(a.verdict||"-")}</td>
     <td><span class="badge ${esc(certState(a).cls)}">${esc(certState(a).text)}</span></td>
     <td class="row m0">
@@ -264,9 +277,10 @@ function renderDetail(a){
   $("#resp-form")?.remove();
   $("#d-response").innerHTML=`<form id="resp-form" data-id="${a.id}" class="panel">
     <div class="row">
-      <label class="m0">Action <select id="resp-action">${Object.keys(RESPONSE).map(k=>`<option value="${k}">${k}</option>`).join("")}</select></label>
+      <label class="m0">Action <select id="resp-action">${Object.keys(RESPONSE).map(k=>`<option value="${k}">${esc(actionLabel(k))}</option>`).join("")}</select></label>
       <label class="m0">Target <input class="w16em" id="resp-target" required maxlength="200" placeholder="host"></label>
     </div>
+    <small id="resp-warn" class="warn"></small>
     <label>Reason for the request <textarea id="resp-reason" required maxlength="500"></textarea></label>
     <button class="p" type="submit">Request response</button>
     <small> A disruptive action waits for a second person to approve it. The requester can never approve their own request.</small>
@@ -277,6 +291,10 @@ function renderDetail(a){
 function syncTargetHint(){
   const k=$("#resp-action")?.value;if(!k)return;
   $("#resp-target").placeholder=RESPONSE[k];
+  const warn=$("#resp-warn");
+  if(warn)warn.textContent=ACTION_STATE[k]===false
+    ?"Not configured at this site: an approved request for this action is accepted but fails when it runs."
+    :"";
 }
 
 async function refreshSelected(){

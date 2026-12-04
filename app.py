@@ -66,6 +66,7 @@ ROUTE_ROLES = {
     ("PUT", "/api/settings"): {"hospital_admin"},
     ("GET", "/api/detection-settings"): {"hospital_admin"},
     ("PUT", "/api/detection-settings"): {"hospital_admin"},
+    ("GET", "/api/response-actions"): set(HOSPITAL_READ),
     ("GET", "/api/alerts"): set(HOSPITAL_READ) | {"vendor_admin"},
     ("GET", "/api/alerts/<int:i>"): set(HOSPITAL_READ) | {"vendor_admin"},
     ("POST", "/api/alerts/<int:i>/ack"): {"hospital_admin", "l1", "l2"},
@@ -2202,6 +2203,15 @@ def handoffs(i):
 
 # The server-side allowlist (playbooks.py) is the single source of truth for what can be requested.
 RESPONSE_ACTIONS = set(playbooks.ALLOWLIST)
+
+
+@app.get("/api/response-actions")
+def response_actions():
+    """Each response action, its tier and target, and whether this site has configured it. A request for an unconfigured
+    action is accepted and then fails when it runs, so the console labels it before anyone submits it."""
+    hospital_scope(*HOSPITAL_READ)
+    return jsonify([{"action": name, "tier": pb.tier, "target": pb.target, "configured": pb.configured}
+                    for name, pb in sorted(playbooks.ALLOWLIST.items())])
 
 
 @app.get("/api/alerts/<int:i>/response-approvals")
