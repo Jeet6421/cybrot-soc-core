@@ -49,6 +49,16 @@ def test_the_app_image_runs_as_a_non_root_numeric_user():
     assert last.isdigit() and int(last) != 0 and last != "root", f"runs as {last}"
 
 
+def test_the_runtime_user_has_a_writable_home_and_gunicorn_is_pinned():
+    # No home directory exists for the runtime user, and the root filesystem is read-only: HOME must be a tmpfs path.
+    env_line = re.search(r"^ENV .*$", DOCKERFILE, flags=re.MULTILINE).group(0)
+    assert re.search(r"\bHOME=/tmp\b", env_line), env_line
+    assert "/tmp" in [t.split(":")[0] for t in _as_list(SERVICES["soc-core"].get("tmpfs"))]
+    # An exact pin: a floating range let the VM's gunicorn change under a rebuild.
+    requirements = (ROOT / "requirements.txt").read_text()
+    assert re.search(r"^gunicorn==\d+(\.\d+)+$", requirements, flags=re.MULTILINE), "gunicorn must be pinned exactly"
+
+
 def test_the_database_is_only_on_an_internal_network_and_publishes_no_port():
     assert SERVICES["db"]["networks"] == ["soc_internal"]
     assert NETWORKS["soc_internal"].get("internal") is True

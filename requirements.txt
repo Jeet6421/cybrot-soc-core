@@ -1,5 +1,5 @@
 flask>=3.0
-gunicorn>=22.0
+gunicorn==27.0.1
 psycopg[binary]>=3.2
 psycopg-pool>=3.2
 cryptography>=42.0
