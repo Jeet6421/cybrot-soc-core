@@ -21,7 +21,6 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 import auth, detect, generate, hospital, tiers
 
 # Runtime connection, as the soc_app role (never the owner). Read at call time.
-ANALYSTS = os.environ.get("ANALYSTS", "analyst1,analyst2,analyst3").split(",")
 # Lab-only endpoints (synthetic data, demo load, reset). They need the owner role, so they use LAB_DATABASE_URL.
 # Off by default. Set LAB_ENDPOINTS=1 only on a lab VM with synthetic data. Real deployments keep it at 0.
 LAB_ENDPOINTS = os.environ.get("LAB_ENDPOINTS", "0") == "1"
@@ -396,9 +395,9 @@ def redact_audit_metadata(metadata):
         safe["scope"] = metadata["scope"]
     if metadata.get("priority") in {"high", "critical"}:
         safe["priority"] = metadata["priority"]
-    for key in ("owner_from", "owner_to"):
+    for key in ("owner_from", "owner_to"):  # usernames of any hospital: kept only if they have the username shape
         value = metadata.get(key)
-        if value in ANALYSTS:
+        if isinstance(value, str) and auth.USERNAME_RE.fullmatch(value):
             safe[key] = value
     if metadata.get("monitoring_mode") in MONITORING_MODES:
         safe["monitoring_mode"] = metadata["monitoring_mode"]
@@ -490,6 +489,20 @@ def _record_current_audit(db_session, *, action, resource_type, resource_id=None
         break_glass_grant_id=g.get("break_glass_grant_id"))
 
 
+UNASSIGNED = "unassigned"  # owner of an alert in a hospital with no active analyst yet; it waits for a handoff
+
+
+def _assign_owner(c, tenant):
+    """Next active analyst of this hospital, round-robin by the hospital's alert count. Returns (username, user_id).
+    A hospital with no active analyst yet gets UNASSIGNED and no owner id."""
+    analysts = c.execute("SELECT user_id, username FROM hospital_analysts(%s) ORDER BY user_id", (tenant,)).fetchall()
+    if not analysts:
+        return UNASSIGNED, None
+    n = c.execute("SELECT COUNT(*) FROM alerts WHERE tenant=%s", (tenant,)).fetchone()[0]
+    pick = analysts[n % len(analysts)]
+    return pick["username"], pick["user_id"]
+
+
 def raise_alert(c, tenant, rule, sev, summary, key, event_ts, attack_id=None, source="builtin",
                 detail="", step=None, log_source_id=None, threat_category=None):
     # A closed alert (verdict given) does not suppress a repeat: an attack after quick triage must alert again.
@@ -498,15 +511,14 @@ def raise_alert(c, tenant, rule, sev, summary, key, event_ts, attack_id=None, so
                     (rule, tenant, key, detect._ago(event_ts, 10))).fetchone() if event_ts else None
     if dup:
         return None
-    n = c.execute("SELECT COUNT(*) FROM alerts WHERE tenant=%s", (tenant,)).fetchone()[0]
-    owner = ANALYSTS[n % len(ANALYSTS)]
+    owner, owner_user_id = _assign_owner(c, tenant)
     step = step or detect.PLAYBOOK.get(rule, "Review the alert details and decide: escalate, fix, or close as benign.")
     category = threat_category or hospital.categorize(rule, summary, detail)
     # PR 18: a reportable alert starts the CERT-In 6-hour clock. The database sets detected_at and the deadline.
-    cur = c.execute("INSERT INTO alerts(created,event_ts,tenant,rule,rule_version,severity,summary,dkey,owner,step,attack_id,source,detail,log_source_id,threat_category,cert_in_reportable) "
-                    "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
-                    (now(), event_ts, tenant, rule, detect.rule_version(rule), sev, summary, key, owner, step, attack_id, source, detail,
-                     log_source_id, category, hospital.cert_in_reportable(category, sev)))
+    cur = c.execute("INSERT INTO alerts(created,event_ts,tenant,rule,rule_version,severity,summary,dkey,owner,owner_user_id,step,attack_id,source,detail,log_source_id,threat_category,cert_in_reportable) "
+                    "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                    (now(), event_ts, tenant, rule, detect.rule_version(rule), sev, summary, key, owner, owner_user_id,
+                     step, attack_id, source, detail, log_source_id, category, hospital.cert_in_reportable(category, sev)))
     return cur.fetchone()["id"]
 
 
@@ -828,12 +840,13 @@ def approve_break_glass_grant(grant_id):
         resource_id=approved["grant_id"], resource_classification="security_event",
         metadata={"scope": approved["scope"], "priority": "high"})
     event_time = now()
+    owner, owner_user_id = _assign_owner(c, approved["tenant_id"])
     alert = c.execute(
         "INSERT INTO alerts(created, event_ts, tenant, rule, rule_version, severity, summary, dkey, "
-        "owner, step, source, detail) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+        "owner, owner_user_id, step, source, detail) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
         (event_time, event_time, approved["tenant_id"], "VENDOR_BREAK_GLASS_ACTIVATED", "1",
          "critical", "Vendor break-glass access activated; review the access grant.",
-         "break-glass:" + str(approved["grant_id"]), ANALYSTS[0],
+         "break-glass:" + str(approved["grant_id"]), owner, owner_user_id,
          "Review the vendor access request and confirm the session is limited to its approved scope.",
          "security", ""),
     ).fetchone()
