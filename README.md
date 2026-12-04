@@ -68,6 +68,9 @@ Wazuh and other senders: point them at `https://<host>/api/ingest/wazuh` (or `/a
 | `MIN_LABELED_SAMPLE` | `30` | ...and only when it has at least this many decisive verdicts |
 | `RETENTION_DAYS` | `180` | Days of events and audit history kept (whole monthly partitions are dropped after this). Values below 180 stop the app from starting (CERT-In). See docs/STORAGE.md |
 | `INGEST_EVENTS_PER_MINUTE` | `60000` | Events per hospital log source per minute. Over the limit: `429` with `Retry-After` |
+| `GUNICORN_WORKERS` | `1` | Gunicorn worker processes in the `soc-core` container. Each worker has its own pool, so keep `GUNICORN_WORKERS` × `DB_POOL_MAX` under PostgreSQL `max_connections` (default 100) |
+| `GUNICORN_THREADS` | `1` | Threads per worker. Above 1, Gunicorn runs its `gthread` worker class |
+| `DB_POOL_MAX` | `10` | Most database connections one process keeps open. A request waits up to 10 seconds for a free one, then fails |
 | `INGEST_BYTES_PER_MINUTE` | `60000000` | Payload bytes per hospital log source per minute |
 | `INGEST_MAX_BATCH` | `1000` | Events in one ingest request (`413` above) |
 | `INGEST_MAX_BODY_BYTES` | `1000000` | Request body size (`413` above) |

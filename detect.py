@@ -86,11 +86,16 @@ def _ago(ts, minutes):
     return (datetime.strptime(ts, FMT) - timedelta(minutes=minutes)).strftime(FMT)
 
 
-def evaluate(db, ev):
+NO_BOUND = 2 ** 63 - 1  # the largest BIGINT: "count every stored event"
+
+
+def evaluate(db, ev, max_id=NO_BOUND):
+    """Rules for one stored event. The window counts only events with id <= max_id, so a batch that was inserted
+    up front is judged exactly as if its events had been stored one by one, in order."""
     t, ts, tenant = ev["type"], ev["ts"], ev["tenant"]
     if t == "auth_fail":
-        n = db.execute("SELECT COUNT(*) FROM events WHERE tenant=%s AND ip=%s AND type='auth_fail' AND ts>=%s AND ts<=%s",
-                       (tenant, ev["ip"], _ago(ts, 5), ts)).fetchone()[0]
+        n = db.execute("SELECT COUNT(*) FROM events WHERE tenant=%s AND ip=%s AND type='auth_fail' AND ts>=%s AND ts<=%s "
+                       "AND id<=%s", (tenant, ev["ip"], _ago(ts, 5), ts, max_id)).fetchone()[0]
         if n >= 5:
             return ("FAILED_LOGIN_BURST", "high", f"{n} failed logins from {ev['ip']} in 5 min", ev["ip"])
     elif t == "suricata_alert" and ev.get("sid") is not None:
@@ -100,7 +105,7 @@ def evaluate(db, ev):
                 ev["threat_category"])
     elif t == "ehr_access":
         n = db.execute('SELECT COUNT(DISTINCT patient) FROM events WHERE tenant=%s AND "user"=%s AND type=\'ehr_access\' '
-                       "AND ts>=%s AND ts<=%s", (tenant, ev["user"], _ago(ts, 10), ts)).fetchone()[0]
+                       "AND ts>=%s AND ts<=%s AND id<=%s", (tenant, ev["user"], _ago(ts, 10), ts, max_id)).fetchone()[0]
         if n >= 15:
             return ("BULK_RECORD_ACCESS", "high", f"{ev['user']} opened {n} patient records in 10 min", ev["user"])
         hour = int(ts[11:13])
@@ -120,8 +125,8 @@ def evaluate(db, ev):
     if t in FILE_ACTIVITY_TYPES and ev.get("host") and ev.get("detail"):
         n = db.execute(
             "SELECT COUNT(DISTINCT detail) FROM events WHERE tenant=%s AND host=%s "
-            "AND type IN ('file_rename','file_modify','file_delete') AND ts>=%s AND ts<=%s",
-            (tenant, ev["host"], _ago(ts, HC_END_001_WINDOW_MINUTES), ts),
+            "AND type IN ('file_rename','file_modify','file_delete') AND ts>=%s AND ts<=%s AND id<=%s",
+            (tenant, ev["host"], _ago(ts, HC_END_001_WINDOW_MINUTES), ts, max_id),
         ).fetchone()[0]
         if n >= HC_END_001_FILE_THRESHOLD:
             return ("HC-END-001", "critical",
@@ -141,8 +146,9 @@ def evaluate(db, ev):
         return ("HC-OPS-002", "high", f"Unapproved backup change on {host}: {t}", host)
     if t == "backup_job_failed" and ev.get("host"):
         n = db.execute(
-            "SELECT COUNT(*) FROM events WHERE tenant=%s AND host=%s AND type='backup_job_failed' AND ts>=%s AND ts<=%s",
-            (tenant, ev["host"], _ago(ts, HC_OPS_002_WINDOW_MINUTES), ts),
+            "SELECT COUNT(*) FROM events WHERE tenant=%s AND host=%s AND type='backup_job_failed' AND ts>=%s AND ts<=%s "
+            "AND id<=%s",
+            (tenant, ev["host"], _ago(ts, HC_OPS_002_WINDOW_MINUTES), ts, max_id),
         ).fetchone()[0]
         if n >= HC_OPS_002_FAILURE_THRESHOLD:
             return ("HC-OPS-002", "high", f"{n} backup failures on {ev['host']} in 24 hours", ev["host"])
