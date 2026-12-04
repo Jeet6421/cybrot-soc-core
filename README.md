@@ -85,6 +85,7 @@ Wazuh and other senders: point them at `https://<host>/api/ingest/wazuh` (or `/a
 | `WORKER_POLL_SECONDS` | `5` | Seconds the response worker waits when the queue is empty (`worker.py`) |
 | `WORKER_LEASE_SECONDS` | `120` | How long a worker holds a job. If it crashes, the job is retried after this lease expires |
 | `WORKER_BATCH` | `10` | Jobs a worker claims per pass |
+| `SILENT_SOURCE_CHECK_SECONDS` | `300` | How often the worker looks for log sources that have gone quiet (`SILENT_LOG_SOURCE`, PR I). Defaults per kind are in `hospital.py`; a source's own `silence_after_minutes` overrides them, and `0` opts it out |
 | `ANSIBLE_CREDENTIAL_DIR` | `/var/lib/soc/ansible-creds` | Read-only folder of per-hospital keys (`<tenant>/ssh_key`). See docs/ANSIBLE.md |
 | `ANSIBLE_WORKSPACE_DIR` | `/var/lib/soc/ansible-work` | Per-job workspaces; removed after each run |
 | `ANSIBLE_TIMEOUT_SECONDS` | `600` | Limit for one playbook run |

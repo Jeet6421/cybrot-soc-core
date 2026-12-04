@@ -18,6 +18,30 @@ THREAT_CATEGORIES = ("ransomware", "phishing", "credential_abuse_impossible_trav
 # Minutes to act on an alert, by severity. A hospital's SOC is measured against these.
 SLA_MINUTES = {"critical": 15, "high": 240, "medium": 1440, "low": 10080}
 
+# Silent log sources (PR I). A source that has reported before and then stays quiet longer than its threshold raises one
+# SILENT_LOG_SOURCE alert. Minutes of silence by kind. EHR access audit and EDR are blind to snooping and ransomware
+# within the hour, so they get 30 minutes. Network and identity sources get 2 hours. change_management is None: its
+# changes are scheduled and irregular, so quiet is normal and it is not checked. A source's own silence_after_minutes
+# overrides these defaults, and 0 opts the source out.
+SILENCE_MINUTES = {"ehr_his_audit": 30, "edr": 30, "wazuh": 120, "suricata_ids": 120, "firewall_syslog": 120,
+                   "ad_iam": 120, "custom": 120, "change_management": None}
+SILENCE_MINUTES_OTHER = 120
+# Losing these hides a breach in progress, so a silent one is high severity. Everything else is medium.
+SILENCE_SEVERITY = {"ehr_his_audit": "high", "edr": "high"}
+SILENCE_MIN_MINUTES, SILENCE_MAX_MINUTES = 5, 10080
+
+
+def silence_after_minutes(kind, override=None):
+    """Minutes of silence before a source is reported, or None when it is not checked. `override` is the source's own
+    setting: None uses the kind's default, and 0 opts the source out."""
+    if override is not None:
+        return None if override == 0 else override
+    return SILENCE_MINUTES.get(kind, SILENCE_MINUTES_OTHER)
+
+
+def silence_severity(kind):
+    return SILENCE_SEVERITY.get(kind, "medium")
+
 # The rules whose meaning is fixed. Wazuh and Suricata alerts have no fixed mapping, so their text decides.
 RULE_CATEGORY = {
     "FAILED_LOGIN_BURST": "credential_abuse_impossible_travel",

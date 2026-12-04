@@ -1389,14 +1389,19 @@ def create_log_source():
     kind = _text(body, "kind", 40) or "custom"  # a missing kind is a custom source; an unknown one is refused
     if kind not in hospital.LOG_SOURCE_KINDS:
         raise Refuse(400, "kind must be one of: " + ", ".join(hospital.LOG_SOURCE_KINDS))
+    silence = body.get("silence_after_minutes")  # optional: None keeps the kind's default (hospital.py)
+    if silence is not None and (isinstance(silence, bool) or not isinstance(silence, int)
+                                or not (silence == 0 or hospital.SILENCE_MIN_MINUTES <= silence
+                                        <= hospital.SILENCE_MAX_MINUTES)):
+        raise Refuse(400, "silence_after_minutes must be 0 (never check) or 5 to 10080 minutes")
     c = db()
     if c.execute("SELECT 1 FROM log_sources WHERE name=%s", (name,)).fetchone():
         raise Refuse(409, "log source already exists in this hospital")
-    row = c.execute("INSERT INTO log_sources(tenant, name, kind) VALUES(%s, %s, %s) RETURNING id",
-                    (g.identity["tenant"], name, kind)).fetchone()
+    row = c.execute("INSERT INTO log_sources(tenant, name, kind, silence_after_minutes) VALUES(%s, %s, %s, %s) "
+                    "RETURNING id", (g.identity["tenant"], name, kind, silence)).fetchone()
     audit("log_source.create", name)
     commit()
-    return jsonify(id=row["id"], name=name, kind=kind), 201
+    return jsonify(id=row["id"], name=name, kind=kind, silence_after_minutes=silence), 201
 
 
 @app.post("/api/log-sources/<int:sid>/disable")

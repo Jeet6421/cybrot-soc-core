@@ -1410,5 +1410,31 @@ CREATE TRIGGER alerts_cert_in_guard
   BEFORE INSERT OR UPDATE ON alerts
   FOR EACH ROW EXECUTE FUNCTION alerts_cert_in_guard();
 
+-- ---- PR I: silent log sources ----------------------------------------------------------------------------------
+-- silence_after_minutes overrides the kind's default (hospital.py). NULL uses the default; 0 opts the source out.
+ALTER TABLE log_sources ADD COLUMN IF NOT EXISTS silence_after_minutes INTEGER;
+DO $silence$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'log_sources_silence_after_minutes_check') THEN
+    ALTER TABLE log_sources ADD CONSTRAINT log_sources_silence_after_minutes_check
+      CHECK (silence_after_minutes IS NULL OR silence_after_minutes = 0
+             OR silence_after_minutes BETWEEN 5 AND 10080);
+  END IF;
+END $silence$;
+
+-- Active sources that have reported before, with the time each last reported. skew_checked_at is set on every ingest
+-- batch that carries events (record_ingest_skew), so the check reads one row per source and never scans events.
+-- SECURITY DEFINER because the worker checks every hospital at once, with no hospital bound.
+CREATE OR REPLACE FUNCTION silent_log_sources()
+  RETURNS TABLE(source_id bigint, source_tenant text, source_name text, source_kind text,
+                source_silence_minutes integer, source_last_reported timestamptz)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+  SELECT ls.id, ls.tenant, ls.name, ls.kind, ls.silence_after_minutes, ls.skew_checked_at
+    FROM log_sources ls
+   WHERE ls.disabled_at IS NULL AND ls.skew_checked_at IS NOT NULL
+$$;
+REVOKE ALL ON FUNCTION silent_log_sources() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION silent_log_sources() TO soc_app;
+
 -- Create the partitions this database needs now (idempotent; the worker repeats it hourly).
 SELECT ensure_time_partitions();
