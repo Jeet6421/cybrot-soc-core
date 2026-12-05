@@ -112,7 +112,50 @@ details.admin-sec[open]>summary{margin-bottom:10px}
 progress.cov-progress{width:72px;height:10px;accent-color:var(--ac);border-radius:999px;overflow:hidden}
 .reason-list{margin:4px 0 0;padding-left:16px;font-size:12px;color:var(--mut)}
 .tri-filters{padding-top:4px;border-top:1px solid var(--bd)}
+.ciso-hero-top{align-items:flex-start;justify-content:space-between;margin-bottom:0}
+.ciso-hero-title{display:flex;flex-direction:column;gap:4px}
+.ciso-tier-badge{font-weight:700;letter-spacing:.03em}
+.ciso-summary-grid{display:grid;grid-template-columns:1.1fr 1.9fr;gap:12px;margin-bottom:14px;align-items:stretch}
+.ciso-posture-card{margin-bottom:0;display:flex;flex-direction:column;justify-content:space-between;gap:8px}
+.ciso-eyebrow{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--mut)}
+.ciso-light-pill{font-weight:700}
+.ciso-light-pill.GREEN{border-color:var(--ok);color:var(--ok)}
+.ciso-light-pill.AMBER{border-color:var(--warn);color:var(--warn)}
+.ciso-light-pill.RED{border-color:var(--bad);color:var(--bad)}
+.ciso-posture-score{font-size:16px;font-weight:700}
+.ciso-lens-callout{font-size:12px;color:var(--mut);background:var(--bg);border:1px solid var(--bd);border-radius:6px;padding:8px 10px}
+.ciso-kpi-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.ciso-kpi{display:flex;flex-direction:column;justify-content:space-between;min-width:0}
+.ciso-subnav{border-bottom:1px solid var(--bd);margin-bottom:14px;padding-bottom:0;gap:6px}
+.ciso-pillars-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:10px}
+.ciso-pillar-btn{text-align:left;background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:4px}
+.ciso-pillar-btn:hover,.ciso-pillar-btn.selected{border-color:var(--ac);background:var(--hover)}
+.ciso-pillar-title{font-size:13px;font-weight:600;color:var(--tx)}
+.ciso-pillar-headline{font-size:12px;color:var(--mut)}
+.ciso-pillar-detail{margin-top:10px;padding:10px 12px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);font-size:13px}
+.ciso-two-col{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+.ciso-svg-chart{width:100%;height:auto;max-height:200px;display:block}
+.ciso-svg-grid{stroke:var(--bd);stroke-dasharray:3 3}
+.ciso-svg-txt{fill:var(--mut);font-size:10px}
+.ciso-bar-alert{fill:var(--ac)}
+.ciso-bar-contain{fill:var(--ok)}
+.ciso-bar-fp{fill:var(--warn)}
+.ciso-legend{display:flex;gap:10px;font-size:11px;color:var(--mut);align-items:center}
+.ciso-dot-a::before,.ciso-dot-c::before,.ciso-dot-f::before{content:"";display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:middle}
+.ciso-dot-a::before{background:var(--ac)}
+.ciso-dot-c::before{background:var(--ok)}
+.ciso-dot-f::before{background:var(--warn)}
+.ciso-esc-list{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.ciso-esc-item{border:1px solid var(--bd);background:var(--bg);border-radius:6px;padding:8px 10px;font-size:12px}
+.ciso-gate-banner{border-color:var(--warn)}
+.ciso-brief-list{margin:10px 0;padding-left:18px;font-size:12px;line-height:1.5}
+.ciso-brief-list li{margin-bottom:6px}
+@media(max-width:960px){
+  .ciso-summary-grid,.ciso-two-col,.ciso-pillars-grid{grid-template-columns:1fr}
+}
 @media(max-width:720px){
+  .ciso-kpi-grid{grid-template-columns:1fr}
+  .ciso-subnav{flex-wrap:nowrap;overflow-x:auto}
   body{padding:10px}
   header.row{flex-direction:column;align-items:stretch}
   .header-actions{margin-left:0;justify-content:space-between}
@@ -125,4 +168,4 @@ progress.cov-progress{width:72px;height:10px;accent-color:var(--ac);border-radiu
   .wrap tbody tr.selected td:first-child,.wrap tbody tr[aria-selected="true"] td:first-child{background:var(--sel)}
   .admin-nav a.nav-danger{margin-left:0}
 }
-@media print{body{background:#fff;color:#000}body *{visibility:hidden}#exec,#exec *{visibility:visible}#exec{position:absolute;left:0;top:0;width:100%}.noprint{display:none!important}.print-only{display:block;margin-bottom:12px}}
+@media print{body{background:#fff;color:#000}body *{visibility:hidden}#exec,#exec *{visibility:visible}#exec{position:absolute;left:0;top:0;width:100%}body.printing-brief #exec,body.printing-brief #exec *{visibility:hidden}body.printing-brief #dlg-ciso-brief,body.printing-brief #dlg-ciso-brief *{visibility:visible}body.printing-brief #dlg-ciso-brief{position:static;border:0;width:100%;max-width:none}body.printing-brief #dlg-ciso-brief .row{display:none}.noprint{display:none!important}.print-only{display:block;margin-bottom:12px}}

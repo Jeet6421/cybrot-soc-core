@@ -81,6 +81,6 @@ def test_csp_allows_only_the_apps_own_scripts_and_styles():
 def test_the_pages_and_their_static_files_are_served(world):
     for page in ("/", "/vendor"):
         assert world.client.get(page).status_code == 200
-    for name in ("app.css", "vendor.css", "utilities.css", "index.js", "vendor.js"):
+    for name in ("app.css", "vendor.css", "utilities.css", "ciso.js", "index.js", "vendor.js"):
         r = world.client.get(f"/static/{name}")
         assert r.status_code == 200, name

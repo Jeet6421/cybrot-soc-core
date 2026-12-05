@@ -56,6 +56,8 @@ def test_the_new_read_endpoints_are_wired_into_the_dashboard():
     html = _page("index.html")
     assert "/api/audit-events" in html
     assert "/api/response-jobs" in html
+    assert "/api/service-tier" in html
+    assert "/api/executive-summary" in html
 
 
 def test_retired_fields_and_vendor_only_buttons_are_not_in_the_hospital_page():

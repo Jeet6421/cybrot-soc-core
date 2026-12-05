@@ -74,6 +74,9 @@ function endSession(msg){
   clearInterval(TIMER);TIMER=null;
   TOKEN="";ME=null;SEL=null;ALERTS={};ALERT_LIST=[];ANALYSTS=[];APPROVALS={};SOURCE_NAMES={};CREDS={};
   SLA={overdue:[],due_soon:[]};ACTIVE="";AUDIT_CURSOR=null;TRI_PAUSED=false;LAST_TRI_UPDATED="";
+  if(typeof CISO_STATE!=="undefined")CISO_STATE={view:"overview",lens:"ciso",days:30,selectedPillar:null,data:null};
+  if($("#dlg-ciso-brief")?.open)$("#dlg-ciso-brief").close();
+  if($("#dlg-ciso-body"))$("#dlg-ciso-body").innerHTML="";
   writeToken("");
   $("#app").classList.add("hidden");$("#pw-change").classList.add("hidden");$("#view").innerHTML="";$("#tabs").innerHTML="";say("");
   $("#who").textContent="";
@@ -143,6 +146,7 @@ async function start(){
 // ---- Tabs: each one draws its layout once, then refreshes only its data, so typing is never lost. ---------------
 const TABS=[
   {id:"triage",label:"Triage & response",roles:["l1","l2","hospital_admin"],mount:mountTriage,refresh:refreshTriage,poll:10000},
+  {id:"ciso",label:"CISO Executive",roles:["viewer","hospital_admin"],mount:mountCiso,refresh:refreshCiso},
   {id:"admin",label:"Hospital admin",roles:["hospital_admin"],mount:mountAdmin,refresh:refreshAdmin},
   {id:"quality",label:"Quality & executive",roles:["viewer","hospital_admin","l2"],mount:mountQuality,refresh:refreshQuality},
 ];
@@ -326,6 +330,13 @@ function askConfirm(text,phrase){
     if(phrase)input.focus(); else ok.focus();
   });
 }
+
+$("#btn-ciso-close")?.addEventListener("click",()=>{$("#dlg-ciso-brief").close()});
+$("#btn-ciso-print")?.addEventListener("click",()=>{
+  document.body.classList.add("printing-brief");
+  window.print();
+});
+window.addEventListener("afterprint",()=>{document.body.classList.remove("printing-brief")});
 
 function formatDuration(mins){
   const abs=Math.max(0,Math.abs(Math.round(mins)));
