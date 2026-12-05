@@ -2,6 +2,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/static/app.css"><link rel="stylesheet" href="/static/utilities.css"></head><body>
 
+<div id="env-banner" class="env-banner" role="note">Prototype environment · test data only</div>
+
 <div id="login" class="panel">
   <h1>Sign in to Cybrot SOC Core</h1>
   <form id="login-form">
@@ -12,16 +14,19 @@
     <button class="p" type="submit">Sign in</button>
     <div id="li-err" role="alert"></div>
   </form>
-  <small>Test data only. Accounts are created by a hospital admin; the vendor admin signs in with the platform tenant.</small>
+  <small>Accounts are created by a hospital admin; the vendor admin signs in with the platform tenant.</small>
 </div>
 
 <main id="app" class="hidden">
   <header class="row">
-    <h1>Cybrot SOC Core <small>prototype, test data only</small></h1>
-    <span id="who" class="grow"></span>
-    <button id="btn-signout">Sign out</button>
+    <h1>Cybrot SOC Core</h1>
+    <div class="header-actions">
+      <span id="who"></span>
+      <button id="btn-theme" type="button">Dark theme</button>
+      <button id="btn-signout" type="button">Sign out</button>
+    </div>
   </header>
-  <nav id="tabs" class="row noprint" role="tablist"></nav>
+  <nav id="tabs" class="row noprint" role="tablist" aria-label="Hospital console sections"></nav>
   <div id="notice" role="status"></div>
   <div id="view"></div>
 </main>
@@ -30,15 +35,25 @@
   <h2 id="dlg-key-title">Copy this ingest key now</h2>
   <p><small>It is shown once. Store it in the collector's configuration; it cannot be displayed again.</small></p>
   <pre id="dlg-key-value"></pre>
-  <div class="row"><button id="btn-copy-key" class="p" type="button">Copy</button><button id="btn-close-key" type="button">Done</button></div>
+  <label class="check-inline mt8"><input type="checkbox" id="chk-key-stored"> I have stored this key</label>
+  <div class="row mt8"><button id="btn-copy-key" class="p" type="button">Copy</button><button id="btn-close-key" type="button" disabled>Done</button></div>
+</dialog>
+
+<dialog id="dlg-rotate" aria-labelledby="dlg-rotate-title">
+  <form method="dialog" id="rotate-form">
+    <h2 id="dlg-rotate-title">Rotate ingest key</h2>
+    <p id="dlg-rotate-text"></p>
+    <label>Overlap on rotate (min, 0 to 1440)<input id="dlg-rotate-overlap" class="w7em" type="number" min="0" max="1440" value="60" required></label>
+    <div class="row mt8"><button value="cancel" type="submit" formnovalidate>Cancel</button><button id="dlg-rotate-ok" value="ok" class="p" type="submit">Rotate key</button></div>
+  </form>
 </dialog>
 
 <dialog id="dlg-confirm" aria-labelledby="dlg-confirm-title">
   <form method="dialog" id="confirm-form">
     <h2 id="dlg-confirm-title">Please confirm</h2>
     <p id="dlg-confirm-text"></p>
-    <label>Type <code id="dlg-confirm-phrase"></code> to continue<input id="dlg-confirm-input" autocomplete="off"></label>
-    <div class="row"><button value="cancel" type="submit">Cancel</button><button id="dlg-confirm-ok" value="ok" class="danger" type="submit">Continue</button></div>
+    <div id="dlg-confirm-phrase-wrap"><label>Type <code id="dlg-confirm-phrase"></code> to continue<input id="dlg-confirm-input" autocomplete="off"></label></div>
+    <div class="row mt8"><button value="cancel" type="submit">Cancel</button><button id="dlg-confirm-ok" value="ok" class="danger" type="submit">Continue</button></div>
   </form>
 </dialog>
 

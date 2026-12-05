@@ -3,19 +3,22 @@
 <link rel="stylesheet" href="/static/vendor.css"><link rel="stylesheet" href="/static/utilities.css"></head><body>
 <header class="row">
   <h1>Vendor control plane <small>platform tenant · no routine access to hospital data</small></h1>
-  <span class="ml-auto" id="who"></span>
-  <button id="signout">Sign out</button>
+  <div class="header-actions">
+    <span id="who"></span>
+    <button id="btn-theme" type="button">Dark theme</button>
+    <button id="signout" type="button">Sign out</button>
+  </div>
 </header>
 <div id="notice" role="status"></div>
 
 <section class="panel" aria-labelledby="h-hospitals">
   <h2 id="h-hospitals">Hospitals</h2>
   <div class="wrap"><table>
-    <thead><tr><th>Hospital</th><th>Name</th><th>Lifecycle</th><th>Service tier</th><th>Retention (days)</th><th>Created</th><th></th></tr></thead>
+    <thead><tr><th>Hospital</th><th>Name</th><th>Lifecycle</th><th>Service tier</th><th>Retention (days)</th><th>Created</th><th><span class="sr-only">Actions</span></th></tr></thead>
     <tbody id="tenants"></tbody>
   </table></div>
   <h3>Create hospital</h3>
-  <form id="create-form" class="row">
+  <form id="create-form" class="row ai-end">
     <label>Hospital id <input name="id" required pattern="[a-z0-9][a-z0-9-]{1,62}" title="2 to 63 lowercase letters, digits or hyphens" autocomplete="off"></label>
     <label>Display name <input name="name" maxlength="120" autocomplete="off"></label>
     <button class="p" type="submit">Create hospital</button>
@@ -28,9 +31,9 @@
   export, archive and purge in order. Each step is audited in the hospital's trail.</small></p>
   <div class="row">Lifecycle: <span class="state" id="off-state">-</span></div>
   <div class="row">
-    <button data-act="export" id="btn-export" disabled>1. Export and digest</button>
-    <button data-act="archive" id="btn-archive" disabled>2. Archive</button>
-    <button data-act="purge" id="btn-purge" class="danger" disabled>3. Purge operational data</button>
+    <button data-act="export" id="btn-export" type="button" disabled>1. Export and digest</button>
+    <button data-act="archive" id="btn-archive" type="button" disabled>2. Archive</button>
+    <button data-act="purge" id="btn-purge" type="button" class="danger" disabled>3. Purge operational data</button>
   </div>
   <div id="off-result"></div>
 </section>
@@ -61,7 +64,7 @@
   <h2 id="h-view">Scoped diagnostic viewer</h2>
   <p><small>Shown only while a grant is active. Each read is audited in the hospital's trail, and the grant limits
   what it can return.</small></p>
-  <div class="row">
+  <div class="row ai-end">
     <label>Active grant <select id="viewer-grant"></select></label>
     <label id="viewer-alert-wrap" class="hidden">Alert id <input class="w8em" id="viewer-alert" type="number" min="1"></label>
     <button class="p" id="viewer-load" type="button">Load</button>
@@ -72,9 +75,9 @@
 <section class="panel hidden" id="lab-panel" aria-labelledby="h-lab">
   <h2 id="h-lab">Lab only <small>synthetic data; enabled by LAB_ENDPOINTS=1</small></h2>
   <div class="row">
-    <button data-act="lab-demo">Load demo data</button>
-    <button data-act="lab-autolabel">Auto-label</button>
-    <button data-act="lab-reset" class="danger">Reset events and alerts</button>
+    <button type="button" data-act="lab-demo">Load demo data</button>
+    <button type="button" data-act="lab-autolabel">Auto-label</button>
+    <button type="button" data-act="lab-reset" class="danger">Reset events and alerts</button>
   </div>
 </section>
 
