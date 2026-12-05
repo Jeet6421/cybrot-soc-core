@@ -63,6 +63,8 @@ async function loadTenants(){
   if(!r.ok){notice("Could not load hospitals: "+await failure(r),"bad");return}
   TENANTS=await r.json();
   if(SELECTED&&!TENANTS.some(t=>t.id===SELECTED))SELECTED="";
+  // The table is rebuilt every refresh; keep keyboard focus on the same hospital's Select button afterwards.
+  const ae=document.activeElement, focusTid=ae&&$("#tenants")?.contains(ae)?ae.dataset?.tid:null;
   $("#tenants").innerHTML=TENANTS.map(t=>{
     const sel=t.id===SELECTED;
     return `<tr class="${sel?"selected":""}" aria-selected="${sel?"true":"false"}">
@@ -70,6 +72,10 @@ async function loadTenants(){
       <td>${esc(t.service_tier)}</td><td>${esc(t.retention_days)}</td><td><small>${esc(String(t.created||"").slice(0,16))}</small></td>
       <td><button type="button" data-act="select" data-tid="${esc(t.id)}">${sel?"Selected":"Select"}</button></td></tr>`;
   }).join("")||`<tr><td colspan="7"><small>No hospitals yet.</small></td></tr>`;
+  if(focusTid){
+    const btn=[...document.querySelectorAll("#tenants button[data-tid]")].find(b=>b.dataset.tid===focusTid);
+    if(btn)btn.focus({preventScroll:true});
+  }
 }
 
 async function loadGrants(){

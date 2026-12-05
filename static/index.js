@@ -142,7 +142,10 @@ async function showTab(id){
   tab.mount();
   await tab.refresh();
   if(tab.poll)TIMER=setInterval(()=>{
-    if(ACTIVE===tab.id&&TOKEN&&!TRI_PAUSED&&!document.hidden&&!isEditingDetail())tab.refresh();
+    if(ACTIVE!==tab.id||!TOKEN)return;
+    // Keep the status line honest: it says "paused while you edit" when a half-typed note holds the refresh back.
+    if(tab.id==="triage")updateRefreshStatus();
+    if(!TRI_PAUSED&&!document.hidden&&!isEditingDetail())tab.refresh();
   },tab.poll);
 }
 $("#tabs").addEventListener("click",e=>{const b=e.target.closest("button[data-tab]");if(b)showTab(b.dataset.tab)});
@@ -312,9 +315,9 @@ function analystName(id){
   return found?`${found.username} (#${id})`:`#${id}`;
 }
 
+// The help line is visible text, so it is not repeated in a title attribute: screen readers would read it twice.
 function cardHtml(label,val,help="",cls=""){
-  const tip=help?` title="${esc(help)}"`:"";
-  return `<div class="card${cls?" "+cls:""}"${tip}><b>${esc(val)}</b><span>${esc(label)}</span>${help?`<small class="card-help">${esc(help)}</small>`:""}</div>`;
+  return `<div class="card${cls?" "+cls:""}"><b>${esc(val)}</b><span>${esc(label)}</span>${help?`<small class="card-help">${esc(help)}</small>`:""}</div>`;
 }
 
 // ---- Triage & response (l1, l2, hospital_admin) ----------------------------------------------------------------
@@ -329,7 +332,7 @@ function mountTriage(){
     <section class="panel" id="queue-panel">
       <div class="row">
         <h2 class="grow m0">Alert queue</h2>
-        <span id="tri-refresh-status" class="refresh-status" aria-live="polite">Updated --:--:-- · live</span>
+        <span id="tri-refresh-status" class="refresh-status">Updated --:--:-- · live</span>
         <button type="button" id="tri-pause" data-act="toggle-pause">Pause</button>
         <button type="button" data-act="refresh">Refresh</button>
       </div>
@@ -366,9 +369,11 @@ function mountTriage(){
   updateRefreshStatus();
 }
 
+// Not a live region: the text changes every refresh, and announcing it each time would be noise for screen readers.
 function updateRefreshStatus(){
   const st=$("#tri-refresh-status"), btn=$("#tri-pause");
-  if(st)st.textContent=`Updated ${LAST_TRI_UPDATED||"--:--:--"} · ${TRI_PAUSED?"paused":"live"}`;
+  const state=TRI_PAUSED?"paused":(isEditingDetail()?"paused while you edit":"live");
+  if(st)st.textContent=`Updated ${LAST_TRI_UPDATED||"--:--:--"} · ${state}`;
   if(btn)btn.textContent=TRI_PAUSED?"Resume":"Pause";
 }
 
@@ -422,6 +427,9 @@ function isCertOverdue(a){
 
 function renderAlertTable(){
   const tbody=$("#tri-alerts");if(!tbody)return;
+  // The table is rebuilt on every refresh. Remember where keyboard focus was so it can be put back afterwards.
+  const ae=document.activeElement;
+  const focusState=ae&&tbody.contains(ae)?{rowId:ae.closest("tr[data-row-id]")?.dataset.rowId,act:ae.dataset?.act||""}:null;
   const sev=$("#f-sev")?.value||"";
   const sort=$("#f-sort")?.value||"newest";
   const mine=!!$("#f-mine")?.checked;
@@ -454,6 +462,13 @@ function renderAlertTable(){
         ${canAck&&a.status==="new"?`<button type="button" data-act="ack" data-id="${esc(a.id)}">Acknowledge</button>`:""}
       </td></tr>`;
   }).join(""):`<tr><td colspan="8"><small>No alerts match this filter.</small></td></tr>`;
+  if(focusState?.rowId){
+    const row=tbody.querySelector(`tr[data-row-id="${Number(focusState.rowId)}"]`);
+    if(row){
+      const target=focusState.act?row.querySelector(`[data-act="${focusState.act}"]`):null;
+      (target||row).focus({preventScroll:true});
+    }
+  }
 }
 
 function certState(a){
