@@ -1,4 +1,4 @@
-/* Layout helpers that used to be inline style attributes. Kept in one file so the CSP needs no 'unsafe-inline'. */
+/* Layout and accessibility helpers kept in one stylesheet so the CSP needs no 'unsafe-inline'. */
 .m0{margin:0}
 .mt8{margin-top:8px}
 .m0f1{margin:0;flex:1}
@@ -11,3 +11,4 @@
 .ai-end{align-items:flex-end}
 .ml-auto{margin-left:auto}
 .minmax-220-320{min-width:220px;max-width:320px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}

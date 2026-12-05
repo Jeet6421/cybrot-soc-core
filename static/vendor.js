@@ -1,7 +1,31 @@
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const enc=encodeURIComponent;
-let TOKEN=sessionStorage.getItem("soc_token")||"", ME=null, TENANTS=[], GRANTS=[], SELECTED="", timer=null;
+let TOKEN="", ME=null, TENANTS=[], GRANTS=[], SELECTED="", timer=null;
+try{TOKEN=sessionStorage.getItem("soc_token")||""}catch(e){TOKEN=""}
+
+function readTheme(){try{return localStorage.getItem("soc_theme")||""}catch(e){return ""}}
+function writeTheme(t){try{if(t)localStorage.setItem("soc_theme",t);else localStorage.removeItem("soc_theme")}catch(e){}}
+function effectiveTheme(){
+  const saved=readTheme();
+  if(saved==="light"||saved==="dark")return saved;
+  return window.matchMedia&&window.matchMedia("(prefers-color-scheme:dark)").matches?"dark":"light";
+}
+function applyTheme(t){
+  if(t==="light"||t==="dark")document.documentElement.dataset.theme=t;
+  else delete document.documentElement.dataset.theme;
+  const eff=effectiveTheme(), btn=$("#btn-theme");
+  if(btn){
+    btn.textContent=eff==="dark"?"Light theme":"Dark theme";
+    btn.setAttribute("aria-label",eff==="dark"?"Switch to light theme":"Switch to dark theme");
+  }
+}
+applyTheme(readTheme());
+$("#btn-theme")?.addEventListener("click",()=>{
+  const next=effectiveTheme()==="dark"?"light":"dark";
+  writeTheme(next);
+  applyTheme(next);
+});
 
 // Every call carries the session token. A 401 means the session ended: go back to the sign-in page.
 async function api(u,opts={}){
@@ -24,8 +48,9 @@ async function start(){
   $("#who").textContent=`${ME.username} · ${ME.tenant} · ${ME.role}`;
   if(ME.lab_endpoints)$("#lab-panel").classList.remove("hidden");
   await refreshAll();
-  clearInterval(timer);timer=setInterval(refreshAll,10000);
+  clearInterval(timer);timer=setInterval(()=>{if(!document.hidden)refreshAll()},10000);
 }
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&TOKEN&&ME)refreshAll()});
 
 async function refreshAll(){
   await Promise.all([loadTenants(),loadGrants()]);
@@ -38,11 +63,13 @@ async function loadTenants(){
   if(!r.ok){notice("Could not load hospitals: "+await failure(r),"bad");return}
   TENANTS=await r.json();
   if(SELECTED&&!TENANTS.some(t=>t.id===SELECTED))SELECTED="";
-  $("#tenants").innerHTML=TENANTS.map(t=>`<tr>
-    <td><code>${esc(t.id)}</code></td><td>${esc(t.name)}</td><td>${esc(t.lifecycle_state)}</td>
-    <td>${esc(t.service_tier)}</td><td>${esc(t.retention_days)}</td><td><small>${esc(String(t.created||"").slice(0,16))}</small></td>
-    <td><button data-act="select" data-tid="${esc(t.id)}">${t.id===SELECTED?"Selected":"Select"}</button></td></tr>`).join("")
-    ||`<tr><td colspan="7"><small>No hospitals yet.</small></td></tr>`;
+  $("#tenants").innerHTML=TENANTS.map(t=>{
+    const sel=t.id===SELECTED;
+    return `<tr class="${sel?"selected":""}" aria-selected="${sel?"true":"false"}">
+      <td><code>${esc(t.id)}</code></td><td>${esc(t.name)}</td><td>${esc(t.lifecycle_state)}</td>
+      <td>${esc(t.service_tier)}</td><td>${esc(t.retention_days)}</td><td><small>${esc(String(t.created||"").slice(0,16))}</small></td>
+      <td><button type="button" data-act="select" data-tid="${esc(t.id)}">${sel?"Selected":"Select"}</button></td></tr>`;
+  }).join("")||`<tr><td colspan="7"><small>No hospitals yet.</small></td></tr>`;
 }
 
 async function loadGrants(){
