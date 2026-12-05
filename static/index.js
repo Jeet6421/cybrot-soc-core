@@ -202,7 +202,7 @@ $("#view").addEventListener("click",async e=>{
     if(act==="grant-review")return grantAction(id,"review");
     if(act==="audit-more")return loadAudit(true);
     if(act==="offboard")return offboard();
-    if(act==="exec-print")return window.print();
+    if(act==="exec-print"){const t=$("#exec-printed");if(t)t.textContent=new Date().toLocaleString();return window.print()}
     if(act==="refresh"){const tab=visibleTabs().find(t=>t.id===ACTIVE);if(tab)return tab.refresh();return}
   }
   const row=e.target.closest("tr[data-row-id]");
@@ -340,6 +340,7 @@ function mountTriage(){
         <label class="m0">Status <select id="st"><option value="">All</option><option>new</option><option>ack</option><option>closed</option></select></label>
         <label class="m0">Severity <select id="f-sev"><option value="">All</option><option>critical</option><option>high</option><option>medium</option><option>low</option></select></label>
         <label class="m0">Sort <select id="f-sort">
+          <option value="priority" selected>Priority (severity, then oldest)</option>
           <option value="newest">Newest first</option>
           <option value="oldest">Oldest first</option>
           <option value="sev_desc">Severity (high to low)</option>
@@ -431,7 +432,7 @@ function renderAlertTable(){
   const ae=document.activeElement;
   const focusState=ae&&tbody.contains(ae)?{rowId:ae.closest("tr[data-row-id]")?.dataset.rowId,act:ae.dataset?.act||""}:null;
   const sev=$("#f-sev")?.value||"";
-  const sort=$("#f-sort")?.value||"newest";
+  const sort=$("#f-sort")?.value||"priority";
   const mine=!!$("#f-mine")?.checked;
   const certOverdue=!!$("#f-cert-overdue")?.checked;
   let list=ALERT_LIST.filter(a=>{
@@ -441,6 +442,7 @@ function renderAlertTable(){
     return true;
   });
   list=[...list].sort((a,b)=>{
+    if(sort==="priority")return (SEV_RANK[b.severity]||0)-(SEV_RANK[a.severity]||0)||(a.id-b.id);
     if(sort==="oldest")return a.id-b.id;
     if(sort==="sev_desc")return (SEV_RANK[b.severity]||0)-(SEV_RANK[a.severity]||0)||(b.id-a.id);
     if(sort==="sev_asc")return (SEV_RANK[a.severity]||0)-(SEV_RANK[b.severity]||0)||(a.id-b.id);
@@ -540,7 +542,7 @@ function renderDetail(a){
     </div>
     <small id="resp-warn" class="warn"></small>
     <label>Reason for the request <textarea id="resp-reason" required maxlength="500"></textarea></label>
-    <button class="p" type="submit">Request response</button>
+    <button class="p" type="submit" id="resp-submit">Request response</button>
     <small> A disruptive action waits for a second person to approve it. The requester can never approve their own request.</small>
   </form>`;
   syncTargetHint();
@@ -549,10 +551,12 @@ function renderDetail(a){
 function syncTargetHint(){
   const k=$("#resp-action")?.value;if(!k)return;
   $("#resp-target").placeholder=RESPONSE[k];
-  const warn=$("#resp-warn");
-  if(warn)warn.textContent=ACTION_STATE[k]===false
-    ?"Not configured at this site: an approved request for this action is accepted but fails when it runs."
+  const notConfigured=ACTION_STATE[k]===false;
+  const warn=$("#resp-warn"), submit=$("#resp-submit");
+  if(warn)warn.textContent=notConfigured
+    ?"Not available at this site yet: no approved module is configured for this action, so it cannot run. Contain the host manually with hospital IT and note it in the handoff."
     :"";
+  if(submit)submit.disabled=notConfigured;
 }
 
 async function refreshSelected(){
@@ -580,7 +584,7 @@ async function refreshSelected(){
       return `<tr><td>${esc(j.job_id)}</td><td>${esc(j.action_type)}</td><td class="state ${esc(j.status)}">${esc(j.status)}</td>
         <td>${esc(j.attempts)} / ${esc(j.max_attempts)}</td><td><small>${esc(recap)}</small></td>
         <td><small>${j.errors.map(esc).join("<br>")||"-"}</small></td></tr>`}).join(""):
-      `<tr><td colspan="6"><small>No jobs yet.</small></td></tr>`;
+      `<tr><td colspan="6"><small>No response jobs yet. A request appears here as soon as it is submitted.</small></td></tr>`;
   }else $("#resp-jobs").innerHTML=`<tr><td colspan="6"><small>${esc(errOf(jb))}</small></td></tr>`;
 }
 
@@ -900,16 +904,20 @@ function mountQuality(){
   <section class="panel">
     <h2>SOC visibility</h2>
     <div class="cards" id="vis"></div>
-  </section>
+  </section>${canSeeExec()?`
   <section class="panel" id="exec">
+    <div class="print-only"><b>${esc(ME.tenant)}</b> · Executive summary, last 30 days · Printed <span id="exec-printed"></span></div>
     <div class="row noprint"><h2 class="grow m0">Executive summary <small>last 30 days</small></h2><button type="button" data-act="exec-print">Print</button></div>
     <div id="exec-body"></div>
-  </section></div>`;
+  </section>`:""}</div>`;
 }
+
+// The executive report is for viewer and hospital_admin only (the API returns 403 to other roles).
+function canSeeExec(){return !!ME&&["viewer","hospital_admin"].includes(ME.role)}
 
 async function refreshQuality(){
   // The API gives the executive report to viewer and hospital_admin only. Asking as l2 would only return a 403.
-  const canExec=["viewer","hospital_admin"].includes(ME.role);
+  const canExec=canSeeExec();
   const [dq,vis,ex]=await Promise.all([get("/api/detection-quality"),get("/api/soc-visibility"),canExec?get("/api/executive-summary"):null]);
   if(!$("#dq"))return;
   if(dq.ok){
@@ -936,14 +944,19 @@ async function refreshQuality(){
     ];
     $("#vis").innerHTML=cards.map(c=>cardHtml(c[0],c[1],c[2])).join("");
   }else $("#vis").innerHTML=`<div class="card"><b>No data</b><span>${esc(errOf(vis))}</span></div>`;
+  const execBody=$("#exec-body");
+  if(!execBody)return;
   if(!ex){
-    $("#exec-body").innerHTML=`<p><small>The executive report is for viewers and hospital admins.</small></p>`;
+    execBody.innerHTML="";
   }else if(ex.ok){
     const d=ex.data;
-    $("#exec-body").innerHTML=`<div class="card light ${esc(d.overall.status)}"><b class="state ${esc(d.overall.status)}">${esc(d.overall.status)}</b><span>${esc(d.overall.summary)}</span></div>
+    execBody.innerHTML=`<div class="card light ${esc(d.overall.status)}"><b class="state ${esc(d.overall.status)}">${esc(d.overall.status)}</b><span>${esc(d.overall.summary)}</span></div>
       <div class="cards">${d.sections.map(s=>`<div class="card light ${esc(s.status)} minmax-220-320">
         <b class="state ${esc(s.status)}">${esc(s.status)} · ${esc(s.title)}</b><span>${esc(s.headline)}</span><p><small>${esc(s.explanation)}</small></p></div>`).join("")}</div>`;
-  }else $("#exec-body").innerHTML=`<p><small>${esc(errOf(ex))}</small></p>`;
+  }else if(ex.status===403){
+    // Tier gate: the hospital's service tier does not include the report. Say so plainly, with the server's reason.
+    execBody.innerHTML=`<div class="card light"><b>Not included in this service tier</b><span>${esc(errOf(ex))}</span></div>`;
+  }else execBody.innerHTML=`<p><small>${esc(errOf(ex))}</small></p>`;
 }
 
 if(readToken()){TOKEN=readToken();start()}
