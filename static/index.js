@@ -132,10 +132,11 @@ async function start(){
   const r=await get("/api/me");
   if(!r.ok){if(TOKEN)endSession(errOf(r));return}
   ME=r.data;
-  // The vendor admin works in the control plane, not the hospital console.
-  if(ME.role==="vendor_admin"){location.replace("/vendor");return}
+  // A temporary password is replaced first, for every role. Only then does the vendor go to the control plane.
   if(ME.must_change_password){showPasswordChange();return}
   $("#pw-change").classList.add("hidden");
+  // The vendor admin works in the control plane, not the hospital console.
+  if(ME.role==="vendor_admin"){location.replace("/vendor");return}
   $("#who").textContent=`${ME.username} · ${ME.tenant} · ${ME.role}`;
   $("#login").classList.add("hidden");$("#app").classList.remove("hidden");
   const tabs=visibleTabs();

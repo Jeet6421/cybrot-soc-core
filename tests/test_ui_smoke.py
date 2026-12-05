@@ -75,3 +75,10 @@ def test_hospital_page_handles_the_mfa_challenge_and_session_end():
     html = _page("index.html")
     assert "mfa_required" in html and "totp_code" in html
     assert "endSession(" in html and "sessionStorage" in html
+
+
+def test_the_password_screen_comes_before_the_vendor_redirect():
+    script = (STATIC / "index.js").read_text(encoding="utf-8")
+    assert script.index("ME.must_change_password") < script.index('location.replace("/vendor")')
+    vendor = (STATIC / "vendor.js").read_text(encoding="utf-8")
+    assert "ME.must_change_password" in vendor and 'location.replace("/")' in vendor
