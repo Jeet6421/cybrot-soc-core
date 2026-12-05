@@ -189,13 +189,32 @@ document.addEventListener("click",e=>{
   if(act==="lab-reset")labAction("/api/reset","Delete all events and alerts in this lab database?");
 });
 
+// The temporary password is shown once, in this dialog. It is never kept in the page after the dialog closes.
+function showTemporaryPassword(admin){
+  $("#dlg-temp-text").textContent=`Hospital admin ${admin.username} (${admin.email}). Give this password to them yourself. At first sign-in they must set their own.`;
+  $("#dlg-temp-value").textContent=admin.temporary_password;
+  $("#dlg-temp").showModal();
+}
+$("#dlg-temp").addEventListener("cancel",e=>{e.preventDefault()});
+$("#btn-close-temp").addEventListener("click",()=>$("#dlg-temp").close());
+$("#btn-copy-temp").addEventListener("click",async()=>{
+  try{await navigator.clipboard.writeText($("#dlg-temp-value").textContent);notice("Temporary password copied.","ok")}
+  catch(e){notice("Copy failed. Select the password and copy it yourself.","bad")}
+});
+$("#dlg-temp").addEventListener("close",()=>{$("#dlg-temp-value").textContent=""});
+
 $("#create-form").addEventListener("submit",async e=>{
   e.preventDefault();
   const f=e.target.elements;
-  const r=await api("/api/tenants",{method:"POST",body:JSON.stringify({id:f.id.value.trim(),name:f.name.value.trim()})});
+  const id=f.id.value.trim();
+  const r=await api("/api/tenants",{method:"POST",body:JSON.stringify({
+    id,name:f.name.value.trim(),admin_username:f.admin_username.value.trim(),admin_email:f.admin_email.value.trim()})});
   if(!r.ok){notice("Create refused: "+await failure(r),"bad");return}
-  notice(`Created ${f.id.value.trim()}.`,"ok");f.id.value="";f.name.value="";
+  const created=await r.json();
+  notice(`Created ${id}. Hospital admin ${created.admin.username} has a temporary password.`,"ok");
+  f.id.value="";f.name.value="";f.admin_username.value="";f.admin_email.value="";
   await refreshAll();
+  showTemporaryPassword(created.admin);
 });
 
 $("#grant-form").addEventListener("submit",async e=>{

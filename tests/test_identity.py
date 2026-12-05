@@ -80,6 +80,7 @@ def test_api_created_l1_and_l2_users_log_in_and_keep_role_permissions(world):
 def test_me_reports_the_session_identity(world):
     body = Api(world, CITY, "l2").get("/api/me").get_json()
     assert isinstance(body.pop("user_id"), int)
+    assert body.pop("must_change_password") is False  # a seeded account never has a temporary password
     assert body == {"kind": "session", "username": "analyst-l2", "tenant": CITY, "role": "l2"}
 
 
@@ -132,6 +133,7 @@ def test_account_classification_is_tenant_separated(world):
 
 ROLE_MATRIX = [
     ("GET", "/api/me", {"hospital_admin", "l1", "l2", "viewer", "vendor_admin"}),
+    ("POST", "/api/me/password", {"hospital_admin", "l1", "l2", "viewer", "vendor_admin"}),
     ("GET", "/api/events", {"hospital_admin", "l1", "l2", "vendor_admin"}),
     ("GET", "/api/alerts", {"hospital_admin", "l1", "l2", "viewer", "vendor_admin"}),
     ("GET", "/api/alerts/<int:i>", {"hospital_admin", "l1", "l2", "viewer", "vendor_admin"}),

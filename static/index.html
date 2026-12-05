@@ -17,6 +17,18 @@
   <small>Accounts are created by a hospital admin; the vendor admin signs in with the platform tenant.</small>
 </div>
 
+<div id="pw-change" class="panel hidden" aria-labelledby="pw-title">
+  <h1 id="pw-title">Set your password</h1>
+  <p><small>Your administrator gave you a temporary password. Set your own now. Until you do, the rest of the console is not available.</small></p>
+  <form id="pw-form">
+    <label>Temporary password<input id="pw-current" type="password" autocomplete="current-password" required></label>
+    <label>New password (12 characters or more)<input id="pw-new" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+    <label>Repeat new password<input id="pw-repeat" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+    <div id="pw-err" role="alert"></div>
+    <div class="row"><button class="p" type="submit">Save password</button><button id="btn-pw-signout" type="button">Sign out</button></div>
+  </form>
+</div>
+
 <main id="app" class="hidden">
   <header class="row">
     <h1>Cybrot SOC Core</h1>

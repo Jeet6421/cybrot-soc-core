@@ -75,7 +75,7 @@ function endSession(msg){
   TOKEN="";ME=null;SEL=null;ALERTS={};ALERT_LIST=[];ANALYSTS=[];APPROVALS={};SOURCE_NAMES={};CREDS={};
   SLA={overdue:[],due_soon:[]};ACTIVE="";AUDIT_CURSOR=null;TRI_PAUSED=false;LAST_TRI_UPDATED="";
   writeToken("");
-  $("#app").classList.add("hidden");$("#view").innerHTML="";$("#tabs").innerHTML="";say("");
+  $("#app").classList.add("hidden");$("#pw-change").classList.add("hidden");$("#view").innerHTML="";$("#tabs").innerHTML="";say("");
   $("#who").textContent="";
   $("#login").classList.remove("hidden");$("#li-err").textContent=msg||"";$("#li-pass").value="";$("#li-code").value="";
 }
@@ -100,6 +100,30 @@ $("#btn-signout").addEventListener("click",async()=>{
   if(TOKEN)await call("POST","/api/logout",{});
   endSession("Signed out.");
 });
+$("#btn-pw-signout").addEventListener("click",async()=>{
+  if(TOKEN)await call("POST","/api/logout",{});
+  endSession("Signed out.");
+});
+
+// A temporary password must be replaced before anything else. The server refuses every other route until then.
+$("#pw-form").addEventListener("submit",async e=>{
+  e.preventDefault();
+  const err=$("#pw-err");err.textContent="";
+  const next=$("#pw-new").value;
+  if(next!==$("#pw-repeat").value){err.textContent="The two new passwords do not match.";return}
+  const r=await call("POST","/api/me/password",{current_password:$("#pw-current").value,new_password:next});
+  if(!r.ok){err.textContent=errOf(r);return}
+  // The server ended the old sessions and issued a new token for this one.
+  TOKEN=r.data.token;writeToken(TOKEN);
+  $("#pw-current").value="";$("#pw-new").value="";$("#pw-repeat").value="";
+  await start();
+});
+
+function showPasswordChange(){
+  $("#login").classList.add("hidden");$("#app").classList.add("hidden");
+  $("#pw-change").classList.remove("hidden");
+  $("#pw-current").focus();
+}
 
 async function start(){
   const r=await get("/api/me");
@@ -107,6 +131,8 @@ async function start(){
   ME=r.data;
   // The vendor admin works in the control plane, not the hospital console.
   if(ME.role==="vendor_admin"){location.replace("/vendor");return}
+  if(ME.must_change_password){showPasswordChange();return}
+  $("#pw-change").classList.add("hidden");
   $("#who").textContent=`${ME.username} · ${ME.tenant} · ${ME.role}`;
   $("#login").classList.add("hidden");$("#app").classList.remove("hidden");
   const tabs=visibleTabs();
