@@ -296,14 +296,15 @@ The tenant of every request comes from the caller's identity. A `tenant_id` in t
 |---|---|---|---|
 | Sign in | `POST /api/login` `{"tenant","username","password"}` | anyone | `200` with a session `token` (shown once; send as `Authorization: Bearer`). `401` for any failure |
 | Sign out | `POST /api/logout` | user | Ends the session |
-| Who am I | `GET /api/me` | user | Tenant, role, username |
+| Who am I | `GET /api/me` | user | Tenant, role, username, and `must_change_password` |
+| Set my password | `POST /api/me/password` `{"current_password","new_password"}` | user | `200` with a fresh `token`; other sessions of the user end. Required first when `must_change_password` is true, and until then every other route returns `403` |
 | Add a user | `POST /api/users` `{"username","email","role","password"}` | hospital_admin | `201`. Roles above, except `vendor_admin`. Email is unique; password 12+ characters |
 | Change a user's role | `PATCH /api/users/<id>` `{"role":"l1"}` | hospital_admin | Advances token version; that user's existing sessions stop at once |
 | Disable a user | `POST /api/users/<id>/disable` | hospital_admin | Marks inactive and advances token version; their sessions stop at once |
 | Add a log source | `POST /api/log-sources` `{"name","kind"}` | hospital_admin | `201` |
 | Issue an ingest key | `POST /api/credentials` `{"log_source_id","label"}` | hospital_admin | `201`, with the key. **Shown once** |
 | Revoke a key | `POST /api/credentials/<id>/revoke` | hospital_admin | Revoked keys get `401` |
-| Create a hospital | `POST /api/tenants` `{"id","name"}` | vendor_admin | `201`. `409` if it exists |
+| Create a hospital | `POST /api/tenants` `{"id","name","admin_username","admin_email"}` | vendor_admin | `201`. With the admin fields it also creates the hospital's first admin with a random temporary password, returned **once** in the response. The admin must set their own password at first sign-in. `409` if the hospital or the admin already exists; nothing is created then |
 
 Events and Wazuh alerts sent with a key are stored under that key's hospital and log source. Any `tenant` or `log_source_id` in the body is ignored, or refused if it names another hospital. Event and alert reads expose only telemetry fields: raw usernames, patient identifiers, IPs, free-form details, resolution notes, and attack simulation identifiers are omitted or redacted.
 

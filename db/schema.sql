@@ -40,6 +40,7 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS account_type TEXT NOT NULL DEFAULT 'hospital_staff';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE users ALTER COLUMN tenant DROP NOT NULL;
 UPDATE users SET email = 'legacy+' || id::text || '@invalid.local' WHERE email IS NULL;
 UPDATE users SET account_type = CASE WHEN role = 'vendor_admin' THEN 'vendor_support' ELSE 'hospital_staff' END;
@@ -1233,6 +1234,57 @@ GRANT EXECUTE ON FUNCTION auth_login_succeeded(bigint) TO soc_app;
 GRANT EXECUTE ON FUNCTION auth_mfa_consume(bigint, bigint) TO soc_app;
 GRANT EXECUTE ON FUNCTION auth_mfa_store_pending(bigint, text) TO soc_app;
 GRANT EXECUTE ON FUNCTION auth_mfa_enable(bigint, bigint) TO soc_app;
+
+-- Temporary passwords. A vendor-created hospital admin gets a one-time password and must_change_password = TRUE.
+-- Only vendor_create_tenant_admin sets the flag and only auth_change_password clears it. While it is set, the
+-- session may reach the password-change and sign-out routes only (app.py PASSWORD_CHANGE_PATHS).
+CREATE OR REPLACE FUNCTION auth_password_change_required(p_user_id bigint) RETURNS boolean
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+  SELECT COALESCE((SELECT u.must_change_password FROM users u WHERE u.id = p_user_id), FALSE)
+$$;
+
+CREATE OR REPLACE FUNCTION auth_password_hash(p_user_id bigint) RETURNS text
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+  SELECT u.password_hash FROM users u WHERE u.id = p_user_id
+$$;
+
+-- Sets the new password, clears the temporary flag and ends every session the user had. Returns the new token version.
+CREATE OR REPLACE FUNCTION auth_change_password(p_user_id bigint, p_hash text) RETURNS integer
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+DECLARE v integer;
+BEGIN
+  UPDATE users SET password_hash = p_hash, must_change_password = FALSE, token_version = token_version + 1
+   WHERE id = p_user_id AND is_active
+   RETURNING token_version INTO v;
+  IF v IS NULL THEN RAISE EXCEPTION 'user not found or inactive'; END IF;
+  DELETE FROM sessions WHERE user_id = p_user_id;
+  RETURN v;
+END
+$$;
+
+-- The vendor cannot write users in another hospital under RLS, so this function creates the hospital's first admin
+-- with a temporary password. It refuses anyone but the vendor admin. NULL means the username or email is taken.
+CREATE OR REPLACE FUNCTION vendor_create_tenant_admin(p_tenant text, p_username text, p_email text, p_hash text)
+  RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+DECLARE new_id bigint;
+BEGIN
+  IF app_role() IS DISTINCT FROM 'vendor_admin' THEN RAISE EXCEPTION 'vendor_admin only'; END IF;
+  INSERT INTO users(tenant, username, email, role, account_type, is_active, password_hash, must_change_password)
+  VALUES (p_tenant, p_username, p_email, 'hospital_admin', 'hospital_staff', TRUE, p_hash, TRUE)
+  ON CONFLICT DO NOTHING
+  RETURNING id INTO new_id;
+  RETURN new_id;
+END
+$$;
+
+REVOKE ALL ON FUNCTION auth_password_change_required(bigint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION auth_password_hash(bigint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION auth_change_password(bigint, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION vendor_create_tenant_admin(text, text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION auth_password_change_required(bigint) TO soc_app;
+GRANT EXECUTE ON FUNCTION auth_password_hash(bigint) TO soc_app;
+GRANT EXECUTE ON FUNCTION auth_change_password(bigint, text) TO soc_app;
+GRANT EXECUTE ON FUNCTION vendor_create_tenant_admin(text, text, text, text) TO soc_app;
 
 -- PR 16: clock-skew tracking per log source (CERT-In NTP check), threat categories on alerts, and the kind an ingest
 -- key's source was registered with. Ingest keys cannot read log_sources under RLS, so the reads and writes go through

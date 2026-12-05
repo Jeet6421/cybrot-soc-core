@@ -62,6 +62,7 @@ ROUTE_ROLES = {
     ("POST", "/api/ingest/suricata"): {"ingest"},
     ("POST", "/api/mfa/verify"): {"session"},
     ("GET", "/api/me"): {"session"},
+    ("POST", "/api/me/password"): {"session"},
     ("GET", "/api/settings"): {"hospital_admin"},
     ("PUT", "/api/settings"): {"hospital_admin"},
     ("GET", "/api/detection-settings"): {"hospital_admin"},
@@ -683,10 +684,14 @@ def authenticate():
     if _is_ingest_post():
         raise Refuse(403, "event ingest needs an ingest key, not a user session")
     tenant = auth.PLATFORM_TENANT if sess["user_role"] == "vendor_admin" else sess["user_tenant"]
+    must_change = bool(conn.execute("SELECT auth_password_change_required(%s)", (sess["user_id"],)).fetchone()[0])
     g.identity = {"kind": "session", "tenant": tenant, "role": sess["user_role"],
                   "account_type": sess["user_account_type"], "token_version": sess["user_token_version"],
-                  "actor_id": sess["user_id"], "name": sess["user_name"], "token_hash": h}
+                  "actor_id": sess["user_id"], "name": sess["user_name"], "token_hash": h,
+                  "must_change_password": must_change}
     set_context(tenant, sess["user_role"], sess["user_id"])
+    if must_change and request.path not in PASSWORD_CHANGE_PATHS:
+        raise Refuse(403, "a new password is required before anything else: POST /api/me/password")
     if (os.environ.get("SOC_REQUIRE_PRIVILEGED_MFA") == "1" and sess["user_role"] in PRIVILEGED_MFA_ROLES
             and request.path not in MFA_ENROLMENT_PATHS):
         security = conn.execute("SELECT mfa_enabled FROM auth_user_security(%s)", (sess["user_id"],)).fetchone()
@@ -1256,8 +1261,16 @@ def list_tenants():
     return jsonify([dict(r) for r in rows])
 
 
+def _temporary_password():
+    """A random one-time password for a new hospital admin: 16 URL-safe characters (about 96 bits of randomness)."""
+    return secrets.token_urlsafe(12)
+
+
 @app.post("/api/tenants")
 def create_tenant():
+    """Create a hospital. With admin_username and admin_email it also creates the hospital's first admin with a
+    random temporary password. That password is returned once, in this response only, and the admin must set
+    their own password at first sign-in. Nothing stores it in plain text."""
     _require_vendor()
     body = _body(required=True)
     tid = _text(body, "id")
@@ -1266,13 +1279,32 @@ def create_tenant():
     if tid == auth.PLATFORM_TENANT:
         raise Refuse(400, "'platform' is reserved for the vendor")
     name = _text(body, "name", 120) or tid
+    admin_username = _text(body, "admin_username").lower()
+    admin_email = _text(body, "admin_email").lower()
+    if admin_username or admin_email:
+        if not auth.USERNAME_RE.fullmatch(admin_username):
+            raise Refuse(400, "admin_username must be 3 to 40 lowercase letters, digits, dots, hyphens or underscores")
+        problem = auth.email_problem(admin_email)
+        if problem:
+            raise Refuse(400, problem)
     c = db()
     if c.execute("SELECT 1 FROM tenants WHERE id=%s", (tid,)).fetchone():
         raise Refuse(409, "tenant already exists")
     c.execute("INSERT INTO tenants(id, name) VALUES(%s, %s)", (tid, name))
+    out = {"id": tid, "name": name}
+    if admin_username:
+        temporary = _temporary_password()
+        admin_id = c.execute("SELECT vendor_create_tenant_admin(%s, %s, %s, %s)",
+                             (tid, admin_username, admin_email, auth.hash_password(temporary))).fetchone()[0]
+        if admin_id is None:
+            # Refusing here rolls back the hospital row as well: the request creates both or neither.
+            raise Refuse(409, "that admin username or email already belongs to an account")
+        audit("tenant.admin.create", f"{tid}/{admin_username}")
+        out["admin"] = {"id": admin_id, "username": admin_username, "email": admin_email, "role": "hospital_admin",
+                        "temporary_password": temporary, "must_change_password": True}
     audit("tenant.create", tid)
     commit()
-    return jsonify(id=tid, name=name), 201
+    return jsonify(out), 201
 
 
 # ---- Hospital admin: users, log sources, credentials ----------------------------------------
@@ -1761,6 +1793,8 @@ LOGIN_WINDOW_SECONDS = 15 * 60
 PRIVILEGED_MFA_ROLES = ("hospital_admin", "l2", "vendor_admin")
 # Routes an account may use before it enrols when SOC_REQUIRE_PRIVILEGED_MFA=1: enrolment itself, sign-out, identity.
 MFA_ENROLMENT_PATHS = {"/api/mfa/setup", "/api/mfa/verify", "/api/logout", "/api/me"}
+# Routes a session may use while its account still has a temporary password: setting a new one, sign-out, identity.
+PASSWORD_CHANGE_PATHS = {"/api/me/password", "/api/logout", "/api/me"}
 # One message for every failed sign-in, so a caller cannot tell which factor was wrong.
 INVALID_LOGIN = "invalid tenant, username, password or code"
 
@@ -1853,6 +1887,7 @@ def login():
             raise Refuse(401, INVALID_LOGIN)
         _auth_event(c, context_tenant, row["user_role"], row["user_id"], "auth.mfa.verify", "allow")
     c.execute("SELECT auth_login_succeeded(%s)", (row["user_id"],))
+    must_change = bool(c.execute("SELECT auth_password_change_required(%s)", (row["user_id"],)).fetchone()[0])
     token = auth.new_token()
     set_context(context_tenant, row["user_role"], row["user_id"])
     c.execute("INSERT INTO sessions(token_hash, user_id, token_version, expires_at) "
@@ -1861,7 +1896,7 @@ def login():
     audit("login")
     commit()
     return jsonify(token=token, tenant=context_tenant, role=row["user_role"], username=username,
-                   expires_in_hours=SESSION_HOURS)
+                   expires_in_hours=SESSION_HOURS, must_change_password=must_change)
 
 
 @app.post("/api/logout")
@@ -1882,10 +1917,48 @@ def me():
     if ident["kind"] == "session":
         # The dashboard compares this with an approval's requested_by to hide the approve button from the requester.
         body["user_id"] = ident.get("actor_id")
+        body["must_change_password"] = bool(ident.get("must_change_password"))
     if ident["kind"] == "session" and ident["role"] == "vendor_admin":
         # Only the vendor console needs this: it shows the lab buttons when the lab endpoints are switched on.
         body["lab_endpoints"] = LAB_ENDPOINTS
     return jsonify(body)
+
+
+@app.post("/api/me/password")
+def change_own_password():
+    """The signed-in user sets their own password. It is required first when a vendor created the account with a
+    temporary one. Every other session of this user ends, and the response carries a fresh session token."""
+    ident = g.identity
+    if ident["kind"] != "session":
+        raise Refuse(403, "not a user session")
+    body = _body(required=True)
+    current = body.get("current_password") if isinstance(body.get("current_password"), str) else ""
+    new = body.get("new_password") if isinstance(body.get("new_password"), str) else ""
+    if not current or not new:
+        raise Refuse(400, "current_password and new_password are required")
+    c = db()
+    uid = ident["actor_id"]
+    stored = c.execute("SELECT auth_password_hash(%s)", (uid,)).fetchone()[0] or auth.DUMMY_HASH
+    if not auth.verify_password(current, stored):
+        # A wrong current password counts toward the lockout, as a wrong sign-in does. It is 400, not 401, so the
+        # console does not treat it as an expired session.
+        c.execute("SELECT auth_login_failed(%s, %s, %s)", (uid, LOCKOUT_FAILURES, LOCKOUT_SECONDS))
+        _auth_event(c, ident["tenant"], ident["role"], uid, "auth.password.change.fail", "deny", "current_password")
+        commit()
+        raise Refuse(400, "the current password is wrong")
+    problem = auth.password_problem(new)
+    if problem:
+        raise Refuse(400, problem)
+    if auth.verify_password(new, stored):
+        raise Refuse(400, "the new password must be different from the current one")
+    new_version = c.execute("SELECT auth_change_password(%s, %s)", (uid, auth.hash_password(new))).fetchone()[0]
+    token = auth.new_token()
+    c.execute("INSERT INTO sessions(token_hash, user_id, token_version, expires_at) "
+              "VALUES (%s, %s, %s, now() + make_interval(secs => %s))",
+              (auth.token_hash(token), uid, new_version, SESSION_HOURS * 3600.0))
+    audit("password.change")
+    commit()
+    return jsonify(token=token, must_change_password=False)
 
 
 @app.get("/api/settings")

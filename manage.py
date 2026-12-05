@@ -8,6 +8,10 @@ Typical first setup (inside the compose network; see README):
     docker compose run --rm migrate python manage.py create-log-source city-hospital ehr-feed --kind wazuh
     docker compose run --rm migrate python manage.py create-ingest-key city-hospital ehr-feed --label wazuh-01
 
+Lost password for a hospital admin (the console cannot reset it):
+
+    docker compose run --rm migrate python manage.py reset-password city-hospital admin
+
 Passwords are read from a prompt and never appear in the command line or the shell history.
 """
 import argparse, getpass, hashlib, os, sys, uuid
@@ -106,6 +110,29 @@ def reset_mfa(conn, tenant, username):
     return row[0]
 
 
+def reset_password(conn, tenant, username, password):
+    """Owner recovery for a lost password. The operator types a temporary password, the user's sessions end, and the
+    user must set their own at next sign-in, as with a password the vendor creates. Writes a high-priority audit row."""
+    problem = auth.password_problem(password)
+    if problem:
+        raise ValueError(problem)
+    tenant_id = None if tenant == auth.PLATFORM_TENANT else tenant
+    row = conn.execute("SELECT id FROM users WHERE tenant IS NOT DISTINCT FROM %s AND username = %s "
+                       "AND is_active", (tenant_id, username)).fetchone()
+    if not row:
+        raise ValueError("user not found or inactive in this tenant")
+    conn.execute("UPDATE users SET password_hash = %s, must_change_password = TRUE, "
+                 "token_version = token_version + 1 WHERE id = %s", (auth.hash_password(password), row[0]))
+    conn.execute("DELETE FROM sessions WHERE user_id = %s", (row[0],))
+    conn.execute(
+        "INSERT INTO audit_events(tenant_id, actor_id, actor_role, auth_context, action, resource_type, resource_id, "
+        "resource_classification, outcome, metadata, request_id) "
+        "VALUES (%s, NULL, 'owner_cli', 'system', 'auth.password.reset', 'user', %s, 'security_event', 'allow', %s, %s)",
+        (tenant or auth.PLATFORM_TENANT, str(row[0]), Jsonb({"priority": "high", "via": "owner_cli"}),
+         f"owner-cli-{uuid.uuid4().hex}"))
+    return row[0]
+
+
 def _owner_connection():
     url = os.environ.get(MIGRATE_ENV, "")
     if not url:
@@ -124,6 +151,7 @@ def main(argv=None):
     p = sub.add_parser("create-ingest-key"); p.add_argument("tenant"); p.add_argument("log_source")
     p.add_argument("--label", default="")
     p = sub.add_parser("reset-mfa"); p.add_argument("tenant"); p.add_argument("username")
+    p = sub.add_parser("reset-password"); p.add_argument("tenant"); p.add_argument("username")
     args = ap.parse_args(argv)
     try:
         with _owner_connection() as conn:
@@ -143,6 +171,12 @@ def main(argv=None):
                 key = create_ingest_key(conn, args.tenant, args.log_source, args.label)
                 print("ingest key (shown once; store it in the log source's config):")
                 print(key)
+            elif args.cmd == "reset-password":
+                password = getpass.getpass(f"temporary password for {args.username} (12+ characters): ")
+                if getpass.getpass("repeat password: ") != password:
+                    raise ValueError("passwords do not match")
+                uid = reset_password(conn, args.tenant, args.username, password)
+                print(f"password reset for {args.username} (id {uid}); they must set their own at next sign-in")
             elif args.cmd == "reset-mfa":
                 uid = reset_mfa(conn, args.tenant, args.username)
                 print(f"MFA reset for {args.username} (id {uid}); their sessions are signed out")

@@ -6,7 +6,8 @@ These procedures are for the people who run the SOC. Each step names the API rou
 
 Reference profile: one acute-care hospital, about 100 beds, with a radiology department, an ED, an ICU, and an IT team of three to five people.
 
-1. **Create the hospital (vendor).** `POST /api/tenants` with `id` and `name`. The id is lowercase letters, digits and dashes.
+1. **Create the hospital and its first admin (vendor).** `POST /api/tenants` with `id`, `name`, `admin_username` and `admin_email`. The id is lowercase letters, digits and dashes. The response holds a random temporary password for the admin. The vendor console shows it once. Copy it, pass it to the admin yourself, and do not paste it into a ticket or chat. It cannot be shown again. If it is lost, the server sets a new temporary password with `docker compose run --rm migrate python manage.py reset-password <tenant-id> <username>`. The vendor console cannot reset a hospital admin's password.
+   At first sign-in the admin must set their own password. Until they do, the console shows only the password screen.
 2. **Create the users (hospital admin).** `POST /api/users` for each person: `hospital_admin` for the IT lead, `l1` and `l2` for analysts, `viewer` for managers. Give each person a unique password. Do not share accounts.
 3. **Register log sources (hospital admin).** `POST /api/log-sources` once per feed, for example `ehr-wazuh`, `ad-logins`, `firewall`. Disable a feed you no longer use rather than deleting it.
 4. **Inventory the assets (hospital admin).** `POST /api/assets` per device. Use the criteria below:

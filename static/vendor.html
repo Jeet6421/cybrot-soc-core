@@ -21,8 +21,11 @@
   <form id="create-form" class="row ai-end">
     <label>Hospital id <input name="id" required pattern="[a-z0-9][a-z0-9-]{1,62}" title="2 to 63 lowercase letters, digits or hyphens" autocomplete="off"></label>
     <label>Display name <input name="name" maxlength="120" autocomplete="off"></label>
+    <label>Hospital admin username <input name="admin_username" required pattern="[a-z0-9][a-z0-9._-]{2,39}" title="3 to 40 lowercase letters, digits, dots, hyphens or underscores" autocomplete="off"></label>
+    <label>Hospital admin email <input name="admin_email" type="email" required maxlength="254" autocomplete="off"></label>
     <button class="p" type="submit">Create hospital</button>
   </form>
+  <p><small>The admin gets a random temporary password, shown once after you create the hospital. Give it to the admin yourself. They must set their own password at first sign-in.</small></p>
 </section>
 
 <section class="panel" aria-labelledby="h-off">
@@ -80,5 +83,13 @@
     <button type="button" data-act="lab-reset" class="danger">Reset events and alerts</button>
   </div>
 </section>
+
+<dialog id="dlg-temp" aria-labelledby="dlg-temp-title">
+  <h2 id="dlg-temp-title">Temporary password for the hospital admin</h2>
+  <p><small id="dlg-temp-text"></small></p>
+  <pre id="dlg-temp-value"></pre>
+  <p><small>It is shown once and cannot be displayed again. Give it to the admin yourself, not by a shared channel.</small></p>
+  <div class="row"><button id="btn-copy-temp" class="p" type="button">Copy</button><button id="btn-close-temp" type="button">Done</button></div>
+</dialog>
 
 <script src="/static/vendor.js"></script></body></html>
