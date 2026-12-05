@@ -45,6 +45,8 @@ async function start(){
   ME=await r.json();
   // Hospital users belong on the hospital console; only the vendor admin stays here.
   if(ME.role!=="vendor_admin"){location.replace("/");return}
+  // A temporary password is replaced on the sign-in page first (its password screen). The control plane waits for that.
+  if(ME.must_change_password){location.replace("/");return}
   $("#who").textContent=`${ME.username} · ${ME.tenant} · ${ME.role}`;
   if(ME.lab_endpoints)$("#lab-panel").classList.remove("hidden");
   await refreshAll();

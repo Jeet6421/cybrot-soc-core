@@ -167,3 +167,26 @@ def test_the_owner_command_line_resets_a_lost_password_and_the_admin_must_change
     r = _login(world, tid, "admin", typed)
     assert r.status_code == 200 and r.get_json()["must_change_password"] is True
     assert world.client.get("/api/alerts", headers={"Authorization": f"Bearer {r.get_json()['token']}"}).status_code == 403
+
+
+def test_a_vendor_admin_reset_by_the_owner_must_change_before_the_control_plane(world):
+    import manage
+
+    # A separate vendor account, so the shared vendor fixture's password is never changed here.
+    username = "vend-" + uuid.uuid4().hex[:8]
+    temp = "temporary vendor passphrase"
+    with psycopg.connect(world.owner_url) as conn:
+        manage.create_user(conn, "platform", username, "vendor_admin", PASSWORD, _email())
+        manage.reset_password(conn, "platform", username, temp)
+        conn.commit()
+
+    r = _login(world, "platform", username, temp)
+    assert r.status_code == 200 and r.get_json()["must_change_password"] is True
+    old = {"Authorization": f"Bearer {r.get_json()['token']}"}
+    assert world.client.get("/api/tenants", headers=old).status_code == 403
+
+    changed = world.client.post("/api/me/password", headers=old,
+                                json={"current_password": temp, "new_password": NEW_PASSWORD})
+    assert changed.status_code == 200, changed.get_json()
+    new = {"Authorization": f"Bearer {changed.get_json()['token']}"}
+    assert world.client.get("/api/tenants", headers=new).status_code == 200
