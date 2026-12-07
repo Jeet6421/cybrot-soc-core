@@ -1,6 +1,13 @@
 // Advanced-tier CISO & Hospital Executive Console (read-only telemetry & board posture; zero PHI).
 let CISO_STATE={view:"overview",lens:"ciso",days:30,selectedPillar:null,data:null};
 
+// Each audience opens on the view it reads first. The data is the same for all; the emphasis is not.
+const CISO_LENSES={
+  ciso:{label:"CISO / InfoSec Head",view:"overview"},
+  medical:{label:"Medical Director (IEC 80001)",view:"clinical"},
+  board:{label:"Hospital CEO / Board",view:"compliance"},
+};
+
 function mountCiso(){
   $("#view").innerHTML=`<div id="panel-ciso" role="tabpanel" aria-labelledby="tab-ciso">
     <section class="panel ciso-hero">
@@ -59,6 +66,8 @@ function wireCisoEvents(){
   root.addEventListener("click",e=>{
     const tab=e.target.closest("[data-ciso-view]");
     if(tab){setCisoView(tab.dataset.cisoView);return}
+    const jump=e.target.closest("[data-ciso-jump]");
+    if(jump){setCisoView(jump.dataset.cisoJump);$("#ciso-body")?.scrollIntoView({block:"start"});return}
     const pillar=e.target.closest("[data-ciso-pillar]");
     if(pillar){
       CISO_STATE.selectedPillar=CISO_STATE.selectedPillar===pillar.dataset.cisoPillar?null:pillar.dataset.cisoPillar;
@@ -82,7 +91,11 @@ function wireCisoEvents(){
     setCisoView(tabs[next].dataset.cisoView);
   });
   root.addEventListener("change",e=>{
-    if(e.target.id==="ciso-lens"){CISO_STATE.lens=e.target.value;renderCiso()}
+    if(e.target.id==="ciso-lens"){
+      CISO_STATE.lens=e.target.value;
+      setCisoView(CISO_LENSES[CISO_STATE.lens].view);
+      renderCiso();
+    }
     if(e.target.id==="ciso-window"){CISO_STATE.days=Number(e.target.value)||30;renderCiso()}
   });
 }
@@ -197,11 +210,26 @@ function renderCisoPostureAndKpis(d){
     const r=ex.sections.filter(s=>s.status==="RED").length;
     countsText=`${g} Green · ${a} Amber · ${r} Red`;
   }
-  const lensText={
-    ciso:`CISO focus: ${pendingJobs} containment approval(s) waiting · ${blindSpots} unmanaged/unknown device(s) · ${overdueN} CERT-In overdue.`,
-    medical:`Medical Director focus: ${medicalCount} clinical device(s) protected via agentless IEC 80001 monitoring · ${medEgressJobs} safe egress block(s), 0 host isolations permitted.`,
-    board:`Board summary: Service tier ${d.tier?.service_tier||"-"} with ${d.tier?.retention_days||"-"} days retention; ${slaCounts.reported_on_time||0} CERT-In incident(s) filed on time.`,
+  // Priorities for the chosen audience. Each item jumps to the view that explains it.
+  const onTimeN=slaCounts.reported_on_time||0, lateN=slaCounts.reported_late||0;
+  const focus={
+    ciso:[
+      [`${pendingJobs} containment approval(s) waiting`,"overview"],
+      [`${blindSpots} unmanaged or unknown device(s)`,"clinical"],
+      [`${overdueN} CERT-In report(s) overdue, ${dueSoonN} due soon`,"compliance"],
+    ],
+    medical:[
+      [`${medicalCount} clinical device(s) under agentless IEC 80001 monitoring`,"clinical"],
+      [`${medEgressJobs} safe egress block(s); 0 host isolations permitted`,"clinical"],
+      ["Vendor access and pipeline integrity","compliance"],
+    ],
+    board:[
+      [`Overall posture: ${overallStatus}`,"overview"],
+      [`${onTimeN} CERT-In incident(s) filed on time, ${lateN} late`,"compliance"],
+      ["Detection quality and readiness gates","roi"],
+    ],
   }[CISO_STATE.lens];
+  const lensLabel=CISO_LENSES[CISO_STATE.lens].label;
 
   $("#ciso-posture-card").innerHTML=`
     <div class="row m0">
@@ -210,7 +238,9 @@ function renderCisoPostureAndKpis(d){
     </div>
     <div class="ciso-posture-score">${esc(countsText)}</div>
     <p class="m0">${esc(headline)}</p>
-    <div class="ciso-lens-callout">${esc(lensText)}</div>`;
+    <div class="ciso-lens-callout"><small>Priorities for ${esc(lensLabel)}</small>
+      <ul class="ciso-focus">${focus.map(([text,view])=>`<li><button type="button" data-ciso-jump="${esc(view)}">${esc(text)}</button></li>`).join("")}</ul>
+    </div>`;
 
   // 4 Executive KPI tiles
   const speedSec=ex?.sections?.find(s=>s.id==="detection_response_time")?.figures;

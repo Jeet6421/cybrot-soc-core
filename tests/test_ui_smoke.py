@@ -82,3 +82,17 @@ def test_the_password_screen_comes_before_the_vendor_redirect():
     assert script.index("ME.must_change_password") < script.index('location.replace("/vendor")')
     vendor = (STATIC / "vendor.js").read_text(encoding="utf-8")
     assert "ME.must_change_password" in vendor and 'location.replace("/")' in vendor
+
+
+def test_each_ciso_lens_opens_and_jumps_to_a_real_view():
+    import re
+    src = (STATIC / "ciso.js").read_text(encoding="utf-8")
+    views = set(re.findall(r'data-ciso-view="([a-z]+)"', src))
+    assert views == {"overview", "clinical", "compliance", "roi"}
+    lens_views = set(re.findall(r'view:"([a-z]+)"', src))
+    assert lens_views <= views
+    block = src[src.index("const focus={"):src.index("}[CISO_STATE.lens]")]
+    focus_views = set(re.findall(r'"([a-z]+)"\]', block))
+    assert focus_views and focus_views <= views
+    assert "data-ciso-jump" in src
+
