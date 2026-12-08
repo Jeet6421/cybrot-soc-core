@@ -4,4 +4,4 @@ psycopg[binary]>=3.2
 psycopg-pool>=3.2
 cryptography>=42.0
 ansible-core>=2.16,<2.18
-tzdata>=2024.1
+tzdata>=2026.6
