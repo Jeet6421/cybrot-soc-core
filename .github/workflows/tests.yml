@@ -1,11 +1,37 @@
+# Keeps the workflow name and job ids unchanged, so existing required status checks still match.
 name: tests
 
 on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  lint:
+    name: Lint and format (informational)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Non-blocking until the existing ruff findings are fixed in one reviewed change.
+    # Remove continue-on-error then, and this job becomes a gate.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --upgrade pip ruff
+      - run: ruff check .
+      - run: ruff format --check .
+
   test:
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -16,7 +42,7 @@ jobs:
           POSTGRES_DB: postgres
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U soc"
+          --health-cmd "pg_isready -U soc -d postgres"
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
@@ -27,18 +53,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
       - run: pip install -r requirements.txt pytest pyyaml
       - run: pytest -q tests
 
   docker-build:
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t soc-core-ci .
+      - run: docker build --pull --tag soc-core-ci:${{ github.sha }} .
       - name: Validate compose file (pinned images, interpolation)
         env:
           POSTGRES_PASSWORD: ci-postgres
           SOC_APP_PASSWORD: ci-app
+          SOC_SECRET_KEY: ci-secret-key
         run: |
           docker compose config -q
           docker compose config --images
