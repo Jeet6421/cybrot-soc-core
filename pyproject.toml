@@ -1,0 +1,19 @@
+[project]
+name = "cybrot-soc-core"
+version = "0.1.0"
+requires-python = ">=3.12"
+description = "Hospital SOC core prototype"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
+
+[tool.ruff.format]
+quote-style = "double"
