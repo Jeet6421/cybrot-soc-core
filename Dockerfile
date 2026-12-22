@@ -1,4 +1,4 @@
-FROM python:3.12.16-slim
+FROM python:3.15.2-slim
 WORKDIR /app
 # Read-only root filesystems are used at runtime, so do not write .pyc files into the image or the mounts.
 # The runtime user has no home directory (--no-create-home) and the root filesystem is read-only. HOME=/tmp points tools
